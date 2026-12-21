@@ -12,7 +12,9 @@ from pathlib import Path
 
 from agent import build_agent, run_task
 from browser import Browser
+from latency import report
 from local_model import LocalModel
+from timing import save_timings
 
 PAGES = Path(__file__).parent / "test_pages"
 TASKS = [  # page, task, what must be true at the end
@@ -40,7 +42,7 @@ TASKS = [  # page, task, what must be true at the end
 
 
 def main(only=""):
-    brain = LocalModel()
+    brain, timings = LocalModel(), save_timings()
     screen, passed, started = Browser(headless=True, start_url="about:blank"), 0, time.time()
     results = []
     tasks = [t for t in TASKS if only in t[0]]
@@ -62,6 +64,7 @@ def main(only=""):
         results.append(f"{'PASS' if good else 'FAIL'}  {task} ({page}): {answer[:90]}")
     screen.close()
     print("\n" + "\n".join(results))
+    print("\n" + report(timings))
     print(f"\nScore: {passed}/{len(tasks)} in {time.time() - started:.0f}s")
 
 

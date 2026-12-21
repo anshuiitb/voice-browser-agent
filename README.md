@@ -48,6 +48,26 @@ Recordings include whatever was on screen, so don't share them carelessly.
 `uv run python scorecard.py` runs 20 fixed tasks on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 
+## Measure speed (testing only)
+
+```powershell
+uv run python main.py --time
+uv run python latency.py
+```
+
+This saves how long each stage took, on this computer only. `--record` and the scorecard save it too.
+
+To see the same timings in [LangSmith](https://smith.langchain.com), add these to `.env`:
+
+```
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=your-key
+```
+
+Only stage names, timings, token counts, action types and basic software details are sent.
+What you said, screenshots, page text, answers and error details are not, unless you also set
+`LANGSMITH_HIDE_INPUTS=false` and `LANGSMITH_HIDE_OUTPUTS=false`.
+
 ## How it decides
 
 1. **Look:** a screenshot, the real names and states of the controls, and whether anything is moving.

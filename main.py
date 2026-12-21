@@ -8,6 +8,7 @@ from browser import Browser
 from gemini import MODELS, Gemini, make_client
 from local_model import LocalModel
 from recorder import Recorder
+from timing import save_timings, send_remaining, set_up_langsmith
 from voice import Transcriber, listen
 
 
@@ -29,9 +30,13 @@ def choose_brain():
     return Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
 
 
-def main(record=False):
-    """record=True saves every step to logs/. It is for testing, so it is off by default."""
+def main(record=False, timed=False):
+    """For testing, so both are off by default: record saves every step, timed saves only timings."""
     load_dotenv()
+    if set_up_langsmith():
+        print("Sending timings to LangSmith")
+    if record or timed:
+        print(f"Saving timings: {save_timings()}")
     brain = choose_brain()
     print(f"Brain: {type(brain).__name__}")
     print("Loading the speech model...")
@@ -64,7 +69,8 @@ def main(record=False):
                     print(f"That failed: {e}")
     finally:
         screen.close()
+        send_remaining()
 
 
 if __name__ == "__main__":
-    main(record="--record" in sys.argv[1:])
+    main(record="--record" in sys.argv[1:], timed="--time" in sys.argv[1:])

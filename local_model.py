@@ -130,7 +130,7 @@ RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order
 class LocalModel:
     def __init__(self, model=MODEL, post=httpx.post):
         self.model, self._post = model, post
-        self.task, self.history, self.requests = "", [], 0
+        self.task, self.history, self.requests, self.timing = "", [], 0, {}
 
     def ask(self, input, previous_interaction_id=None, **_):
         """One step. Unlike Gemini, nothing is remembered elsewhere, so keep a short history here."""
@@ -153,7 +153,9 @@ class LocalModel:
             f"\n\nTask: {self.task}\nActions so far:\n{steps}\n\nWhat is the next action?",
             picture, schema_for(controls))
         print(f"  [answered in {time.time() - started:.0f}s]")
-        return self._as_reply(action, controls)
+        reply = self._as_reply(action, controls)
+        reply.timing = self.timing
+        return reply
 
     def _free_memory(self):
         """Between tasks only, as loading the model again takes a few seconds."""
@@ -192,8 +194,14 @@ class LocalModel:
         if response.status_code == 404:
             raise RuntimeError(f"Download the model first: ollama pull {self.model}")
         response.raise_for_status()
+        body = response.json()
+        self.timing = {
+            "load_seconds": body.get("load_duration", 0) / 1e9,
+            "read_seconds": body.get("prompt_eval_duration", 0) / 1e9,
+            "write_seconds": body.get("eval_duration", 0) / 1e9,
+            "read_tokens": body.get("prompt_eval_count", 0), "write_tokens": body.get("eval_count", 0)}
         try:
-            return json.loads(response.json()["message"]["content"])
+            return json.loads(body["message"]["content"])
         except json.JSONDecodeError:  # cut off at the length limit
             raise RuntimeError("The local model gave an unusable answer. Try rewording the task.") from None
 

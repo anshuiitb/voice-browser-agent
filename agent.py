@@ -11,6 +11,7 @@ import re
 from typing import Any, TypedDict
 
 from browser import difference
+from timing import span
 from langgraph.graph import END, START, StateGraph
 
 MAX_STEPS = 30
@@ -56,7 +57,9 @@ def build_agent(brain, screen, confirm, recorder=None):
         extra = {}
         if state.get("interaction_id"):
             extra["previous_interaction_id"] = state["interaction_id"]
-        reply = brain.ask(input=state["message"], tools=TOOLS, **extra)
+        with span("think") as numbers:
+            reply = brain.ask(input=state["message"], tools=TOOLS, **extra)
+            numbers.update(getattr(reply, "timing", {}))
         text = " ".join(
             block.text
             for step in reply.steps if step.type == "model_output"
@@ -74,21 +77,27 @@ def build_agent(brain, screen, confirm, recorder=None):
         for call in state["calls"]:
             args = dict(call.arguments or {})
             print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
-            if screen.human_check() or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
+            with span("human_check"):
+                blocked = screen.human_check()
+            if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
                 note(state, call.name, args, "", {"error": "stopped at a human check"})
                 return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
             outcome = {}
             safety = args.get("safety_decision")
             if safety:
                 question = safety.get("explanation", call.name)
-                if not confirm(question):
+                with span("waiting_for_you"):
+                    allowed = confirm(question)
+                if not allowed:
                     note(state, call.name, args, "", {"error": f"you said no to: {question}"})
                     return {"calls": [], "answer": "Stopped: you declined that action."}
                 outcome["safety_acknowledgement"] = True
             hit = screen.what_is_at(args)
-            outcome.update(screen.execute(call.name, args))
+            with span("do_action", action=call.name):
+                outcome.update(screen.execute(call.name, args))
             after = screen.what_is_at(args)
-            new_view = screen.observe()
+            with span("look"):
+                new_view = screen.observe()
             if hit:
                 outcome["hit"] = hit
                 if after != hit:
@@ -125,8 +134,12 @@ def build_agent(brain, screen, confirm, recorder=None):
 
 
 def run_task(agent, screen, task: str) -> str:
-    view = screen.observe()
-    start = {"view": view, "message": [
-        {"type": "text", "text": task}, image(view["png"]),
-        {"type": "text", "text": json.dumps({"url": screen.location(), **about(view)})}]}
-    return agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})["answer"]
+    with span("task") as numbers:
+        with span("look"):
+            view = screen.observe()
+        start = {"view": view, "message": [
+            {"type": "text", "text": task}, image(view["png"]),
+            {"type": "text", "text": json.dumps({"url": screen.location(), **about(view)})}]}
+        end = agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})
+        numbers["steps"] = end["steps"]
+        return end["answer"]

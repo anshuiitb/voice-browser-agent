@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import sounddevice as sd
 
+from timing import span
+
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 # Let Windows find the NVIDIA libraries installed inside this project.
 for _bin in Path(sysconfig.get_paths()["purelib"], "nvidia").glob("*/bin"):
@@ -67,8 +69,11 @@ def listen(transcribe, finished=_enter_pressed) -> str:
                 time.sleep(0.03)
                 continue
             done_samples = audio.size
-            _show(transcribe(audio[-RATE * LIVE_SECONDS:], live=True))
-    text = transcribe(heard())
+            with span("speech_live"):
+                words = transcribe(audio[-RATE * LIVE_SECONDS:], live=True)
+            _show(words)
+    with span("speech_final"):
+        text = transcribe(heard())
     _show(text)
     print()
     return text
