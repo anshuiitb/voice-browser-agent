@@ -39,6 +39,11 @@ To sign in there, run `uv run python main.py --login` once and sign in by hand. 
 `.voice-browser-agent` in your user folder; delete that folder to forget them. Put `BROWSER=chrome` in
 `.env` to use Chrome there instead of Edge.
 
+## Speaking another language
+
+Speech is heard as English, as guessing the language on every short piece of audio sometimes guessed wrong.
+To speak another language, put `SPEECH_LANGUAGE=hi` (or another language code) in `.env`, or `auto` to guess.
+
 ## Switch to Gemini
 
 Put these in a `.env` file. Remove the `BRAIN` line to go back to the local model.

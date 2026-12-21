@@ -1,3 +1,6 @@
+from pathlib import Path
+from types import SimpleNamespace as NS
+
 import numpy as np
 import pytest
 
@@ -66,3 +69,25 @@ def test_listen_shows_live_text_then_transcribes_everything(monkeypatch, capsys)
     assert calls == [(voice.LIVE_SECONDS, True), (30, False)]
     shown = capsys.readouterr().out
     assert shown.index("open you") < shown.index("open youtube")
+
+
+def test_hears_browser_names_in_english():
+    """Made with Windows' own voice. Before the name hint, "Chrome" came out as "Crow"."""
+    import wave
+    with wave.open(str(Path(__file__).parent / "test_audio" / "close_weather_tab_in_chrome.wav")) as w:
+        speech = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype("float32") / 32768
+    assert Transcriber()(np.concatenate([SECOND, speech, SECOND])) == "Close the weather tab in Chrome."
+
+
+@pytest.mark.parametrize("heard, kept", [(" Thank you.", ""), (" Okay.", ""), (" So", ""),
+                                         (" Okay, open YouTube.", "Okay, open YouTube."), (" Play.", "Play.")])
+def test_filler_on_its_own_is_dropped(monkeypatch, heard, kept):
+    t = Transcriber()
+    used = {}
+
+    def fake(audio, **options):
+        used.update(options)
+        return [NS(text=heard)], None
+    monkeypatch.setattr(t.model, "transcribe", fake)
+    assert t(SECOND) == kept
+    assert used["language"] == "en" and "Chrome" in used["initial_prompt"]

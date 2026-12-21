@@ -5,6 +5,7 @@ The model comes from Hugging Face once, then loads from the local cache.
 """
 import msvcrt
 import os
+import re
 import shutil
 import sysconfig
 import time
@@ -27,6 +28,14 @@ RATE = 16_000  # what Whisper expects
 LIVE_SECONDS = 20  # how much recent audio the live text covers
 GPU = ("large-v3-turbo", "cuda", "int8_float16")
 CPU = ("small", "cpu", "int8")
+# Guessing the language afresh on every short pass can pick the wrong one. "auto" turns guessing back on.
+LANGUAGE = os.getenv("SPEECH_LANGUAGE", "en").strip().lower()
+# Names it would otherwise mishear ("Chrome" came out as "Crow"). Only names, as whole phrases here
+# can leak into the text when the audio is very short.
+NAMES = "Microsoft Edge, Google Chrome, Firefox, YouTube, Gmail, chess.com, Spotify, WhatsApp."
+# What Whisper writes for a breath or a fraction of a word. Never a useful task on its own.
+FILLER = {"thank you", "thanks", "thank you for watching", "thanks for watching", "okay", "ok", "so",
+          "you", "bye", "uh", "um", "hmm", "mm"}
 
 
 def _enter_pressed() -> bool:
@@ -47,6 +56,12 @@ def _show(text):
     print(f"\r\x1b[K> {text}", end="", flush=True)
 
 
+def _forget_keys():
+    """An extra Enter from before you started speaking would otherwise end the recording at once."""
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+
+
 def listen(transcribe, finished=_enter_pressed) -> str:
     """Record until Enter, showing the words live, and return the full text.
 
@@ -58,6 +73,8 @@ def listen(transcribe, finished=_enter_pressed) -> str:
     def heard():
         return np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")
 
+    if finished is _enter_pressed:
+        _forget_keys()
     print("Listening... speak now, and press Enter when you're done.")
     _show("")
     done_samples = 0
@@ -119,8 +136,11 @@ class Transcriber:
         self._use(CPU)
 
     def _run(self, audio, vad=True, live=False):
-        segments, _ = self.model.transcribe(audio, vad_filter=vad, beam_size=1 if live else 5)
-        return "".join(s.text for s in segments).strip()
+        segments, _ = self.model.transcribe(audio, vad_filter=vad, beam_size=1 if live else 5,
+                                            language=None if LANGUAGE == "auto" else LANGUAGE,
+                                            initial_prompt=NAMES)
+        text = "".join(s.text for s in segments).strip()
+        return "" if re.sub(r"[^a-z ]", "", text.lower()).strip() in FILLER else text
 
     def __call__(self, audio: np.ndarray, live=False) -> str:
         if not audio.size:
