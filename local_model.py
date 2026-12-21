@@ -16,7 +16,7 @@ URL = "http://127.0.0.1:11434/api/chat"
 # Ollama caches past screenshots, up to 8 GB, which can crash the browser. Reloading clears it.
 RELOAD_AFTER = 20
 
-PROMPT = """You control a web browser to complete the user's task.
+PROMPT = """You control <<WHAT>> to complete the user's task.
 You get a screenshot and a numbered list of the controls on it, with their real names and states. Reply with the single next action as one JSON object.
 
 Fill in the fields in this order:
@@ -51,10 +51,7 @@ Rules:
   If it still isn't there, use done and say you can't see it.
 - Typing only works after clicking the text box. It replaces what the box contains.
 - To open a well-known site, use navigate with its address. Do not search for it.
-- YouTube, Gmail, chess.com and other websites open in this browser with navigate, not open_app.
-- Use open_app only when the user asks to open an app on the computer, such as Notepad or Spotify.
-  It only opens the app. You can't see or press anything inside it, so once it is open, use done.
-  If the user wants something done inside an app, say you can only open it.
+<<APPS>>
 - To search the web, use navigate with https://duckduckgo.com/?q=your+words
 - If a page asks to prove you are human (a CAPTCHA), use done and say the user must do it.
 - Check the current address and screenshot. If they show the task is complete, use done.
@@ -65,6 +62,20 @@ Rules:
 - "sensitive" is true if the action buys, pays, sends, posts, deletes, signs in,
   accepts terms or submits personal details.
 """
+
+BROWSER_PROMPT = PROMPT.replace("<<WHAT>>", "a web browser").replace("<<APPS>>", """\
+- YouTube, Gmail, chess.com and other websites open in this browser with navigate, not open_app.
+- Use open_app only when the user asks to open an app on the computer, such as Notepad or Spotify.
+  It only opens the app. You can't see or press anything inside it, so once it is open, use done.
+  If the user wants something done inside an app, say you can only open it.""")
+DESKTOP_PROMPT = PROMPT.replace("<<WHAT>>", "a Windows computer").replace("<<APPS>>", """\
+- The list shows the controls of the window in front. "Address" says which window that is.
+- Use open_app to open an app or bring it to the front, such as Microsoft Edge, Google Chrome, Spotify or Notepad.
+  If the user names a browser, open that one first, then use navigate.
+- If the user only asked to open an app and its window is in front, use done.
+- YouTube, Gmail, chess.com and other websites are not apps. Use navigate. It uses the browser in front,
+  or opens the user's usual browser if another app is in front.
+- Never type passwords. Use done and ask the user to do it.""")
 
 GRID = {"type": "integer", "minimum": 0, "maximum": 1000}
 WORDS = {"type": "string", "minLength": 1, "maxLength": 250}
@@ -134,14 +145,20 @@ def describe(control):
 HELP_LINK = re.compile(r"^(learn more|more info(rmation)?|find out (why|more)|(get )?help|help cent(er|re)|support|troubleshoot.*)\b", re.I)
 WANTS_HELP = re.compile(r"\b(help|support|learn|troubleshoot|why|info)", re.I)
 
+# The window's own buttons, in its top edge. Pressing them by mistake hides or closes the app.
+WINDOW_BUTTON = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore|restore down|close|close tab)$", re.I)
+WANTS_WINDOW = re.compile(r"\b(minimi[sz]e|maximi[sz]e|restore|close|exit|quit|window|tab)\b", re.I)
+
 
 # A small model can miss its own "sensitive" rule, so these words also ask you first.
 RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order|send|post|publish|"
-                   r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm|subscribe|unsubscribe|comment|reply|resign|transfer|deactivate)\b", re.I)
+                   r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm|subscribe|unsubscribe|comment|reply|resign|transfer|deactivate|install|uninstall|shut ?down|restart|"
+                   r"sign ?out|log ?out|don.?t save|overwrite|(voice|video|start) call)\b", re.I)
 
 
 class LocalModel:
-    def __init__(self, model=MODEL, post=httpx.post):
+    def __init__(self, model=MODEL, post=httpx.post, desktop=False):
+        self._prompt = DESKTOP_PROMPT if desktop else BROWSER_PROMPT
         self.model, self._post = model, post
         self.task, self.history, self.requests, self.timing = "", [], 0, {}
         self.problem, self.problem_tries = "", 0
@@ -150,32 +167,60 @@ class LocalModel:
         """One step. Unlike Gemini, nothing is remembered elsewhere, so keep a short history here."""
         if previous_interaction_id is None:
             self.task, self.history = input[0]["text"], []
-            self.problem = ""
+            self.problem = self.last_result = ""
             self._free_memory()
             picture, now = input[1]["data"], json.loads(input[2]["text"])
         else:
             details, image = input[-1]["result"]
             picture, now = image["data"], json.loads(details["text"])
             self.history[-1] += self._what_happened(now)
+            new = now.get("now_there", "")
+            meaning = state_now(new.partition(": ")[2]) if new.startswith("button") else ""
+            self.last_result = (f'\nResult of your last action: {meaning}. If that is what the user wants, '
+                                "the task is finished, so use done.\n") if meaning else ""
 
         controls, problem = now["controls"], now.get("page_problem", "")
         self.problem_tries = self.problem_tries + 1 if problem and problem == self.problem else 0
         self.problem = problem
+        if self._prompt == DESKTOP_PROMPT and not WANTS_WINDOW.search(self.task):
+            controls = [c for c in controls if not (c["y"] <= 45 and WINDOW_BUTTON.search(c["name"]))]
         if problem and not WANTS_HELP.search(self.task):
             controls = [c for c in controls if not (c["kind"] == "link" and HELP_LINK.search(c["name"]))]
-        steps = "\n".join(f"{i}. {h}" for i, h in enumerate(self.history[-8:], 1)) or "none yet"
         print(f"  [thinking with {self.model} on this computer]", flush=True)
         started = time.time()
-        action = self._chat(
+        ask = lambda: self._chat(  # noqa: E731
             f"Address: {now['url']}\nControls on screen:\n" + ("\n".join(map(describe, controls)) or "none found") +
             f"\nMovement: {'something is moving, such as a playing video' if now['something_is_moving'] else 'nothing is moving'}"
             + self._about_problem() +
-            f"\n\nTask: {self.task}\nActions so far:\n{steps}\n\nWhat is the next action?",
+            f"\n\nTask: {self.task}\nActions so far:\n{self._steps()}\n{self.last_result}\nWhat is the next action?",
             picture, schema_for(controls))
+        action = ask()
+        wrong = self._not_what_it_said(action, controls)
+        if wrong:  # give it one chance to pick the right one, before anything is pressed
+            self.history.append(wrong)
+            action = ask()
+            wrong = self._not_what_it_said(action, controls)
+            if wrong:
+                action = {**action, "action": "wait", "intent": "Look again, as what I wanted isn't in the list"}
         print(f"  [answered in {time.time() - started:.0f}s]")
         reply = self._as_reply(action, controls)
         reply.timing = self.timing
         return reply
+
+    def _steps(self):
+        return "\n".join(f"{i}. {h}" for i, h in enumerate(self.history[-8:], 1)) or "none yet"
+
+    @staticmethod
+    def _not_what_it_said(action, controls) -> str:
+        """It says "click 'Start camera'" but gives the number of the Back button."""
+        if action["action"] != "click" or not re.search(r"['\"][^'\"]{2,60}['\"]", action["intent"]):
+            return ""
+        target = next(c for c in controls if c["number"] == action["control"])
+        words = set(re.findall(r"\w{2,}", target["name"].lower()))
+        if not words or words & set(re.findall(r"\w{2,}", action["intent"].lower())):
+            return ""
+        return (f'I wanted to: {action["intent"]} -> NOT DONE: control {action["control"]} is "{target["name"]}", '
+                "which is something else. Pick the right number, or wait if it isn't in the list")
 
     def _about_problem(self):
         if not self.problem:
@@ -201,7 +246,11 @@ class LocalModel:
             return f"{text}, the app {result['opened_app']} is open (window: {result['its_window']})"
         if "hit" in result:
             text += f", pressed {result['hit']}"
-        if "now_there" in result:
+        pressed = result.get("hit", "").partition(": ")[2]
+        is_gone = pressed and not any(c["name"].startswith(pressed[:60]) for c in result.get("controls", []))
+        if is_gone and "now_there" in result and not result["now_there"].startswith(("button", "link")):
+            text += ". It has gone from the screen now, which usually means it worked"
+        elif "now_there" in result:
             text += f", which is now {result['now_there']}"
             meaning = state_now(result["now_there"].partition(": ")[2])
             if meaning and result["now_there"].startswith("button"):
@@ -217,7 +266,7 @@ class LocalModel:
                 "model": self.model, "stream": False, "think": False,
                 "format": schema, "keep_alive": "15m",
                 "options": {"temperature": 0, "presence_penalty": 0, "num_ctx": 6144, "num_predict": 400},
-                "messages": [{"role": "system", "content": PROMPT},
+                "messages": [{"role": "system", "content": self._prompt},
                              {"role": "user", "content": question, "images": [picture]}],
             })
         except httpx.ConnectError:

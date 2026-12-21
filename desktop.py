@@ -1,0 +1,398 @@
+"""The 'hands' for the whole computer: sees the screen and uses the real mouse and keyboard.
+
+Has the same methods as browser.py, so agent.py works with either. It works on the window in
+front, whatever app that is, so your own Edge or Chrome is used with your own logins.
+
+To stop it at any time: press F9, or push the mouse into the top-left corner.
+"""
+import ctypes
+import io
+import os
+import re
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import comtypes.client
+from PIL import Image, ImageGrab
+from pynput.keyboard import Controller as Keyboard
+from pynput.keyboard import Key
+from pynput.mouse import Button
+from pynput.mouse import Controller as Mouse
+
+import apps
+from browser import HUMAN_CHECK_TEXT, Browser, difference
+
+user32 = ctypes.windll.user32
+user32.GetForegroundWindow.restype = ctypes.c_void_p
+# Without this, Windows gives scaled positions and clicks land in the wrong place.
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+comtypes.client.GetModule("UIAutomationCore.dll")
+from comtypes.gen import UIAutomationClient as UIA  # noqa: E402  (made by the line above)
+
+PICTURE_WIDTH = 1440
+STOP_KEY = 0x78  # F9
+MAX_CONTROLS = 70
+KINDS = {50000: "button", 50031: "button", 50005: "link", 50004: "text box", 50002: "checkbox", 50013: "radio",
+         50003: "combobox", 50007: "list item", 50011: "menu item", 50019: "tab", 50024: "tree item", 50015: "slider"}
+TEXT, DOCUMENT = 50020, 50030
+PROPERTIES = {"kind": 30003, "name": 30005, "box": 30001, "offscreen": 30022, "enabled": 30010, "password": 30019,
+              "toggle": 30086, "selected": 30079, "expanded": 30070, "value": 30045}
+BROWSERS = ("msedge", "chrome", "brave", "firefox")
+# Anything typed here can change the computer itself.
+POWERFUL = ("windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty", "regedit", "mmc", "code")
+SEARCH_BOX = re.compile(r"search|address|find|filter|url", re.I)
+PROBLEM = re.compile(
+    r"^(sorry[,.]? |oops|uh[- ]oh|an (unknown |unexpected )?error|error\b|something went wrong|playback error|"
+    r"(this|the) (video|page|site|content|item)( is|'s|’s| isn't| isn’t| can't| can’t).{0,20}"
+    r"(unavailable|available|reached|found|played)|(unable|failed) to |can(no|'|’)t (play|load|connect|reach)|"
+    r"connection (lost|failed)|no internet)", re.I)
+KEYS = {"ctrl": Key.ctrl, "control": Key.ctrl, "alt": Key.alt, "shift": Key.shift, "win": Key.cmd, "windows": Key.cmd,
+        "meta": Key.cmd, "cmd": Key.cmd, "enter": Key.enter, "return": Key.enter, "esc": Key.esc, "escape": Key.esc,
+        "tab": Key.tab, "space": Key.space, "backspace": Key.backspace, "delete": Key.delete, "del": Key.delete,
+        "up": Key.up, "down": Key.down, "left": Key.left, "right": Key.right, "arrowup": Key.up, "arrowdown": Key.down,
+        "arrowleft": Key.left, "arrowright": Key.right, "home": Key.home, "end": Key.end, "pageup": Key.page_up,
+        "pagedown": Key.page_down, **{f"f{n}": getattr(Key, f"f{n}") for n in range(1, 13)}}
+
+
+class Stopped(Exception):
+    """You stopped the agent."""
+
+
+def keys_in(text: str) -> list:
+    """'ctrl+s' -> [Key.ctrl, 's']"""
+    keys = []
+    for name in re.split(r"\s*\+\s*", text.strip()) if len(text) > 1 else [text]:
+        key = KEYS.get(name.lower().replace("_", "").replace(" ", ""), name.lower() if len(name) == 1 else None)
+        if key is None:
+            raise ValueError(f"Unknown key {name!r}")
+        keys.append(key)
+    return keys
+
+
+def window_title(handle) -> str:
+    title = ctypes.create_unicode_buffer(300)
+    user32.GetWindowTextW(ctypes.c_void_p(handle), title, 300)
+    return title.value.replace("\u200b", "")
+
+
+def program(handle) -> str:
+    """Which program owns a window, such as 'msedge'."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    process = kernel32.OpenProcess(0x1000, False, pid)
+    if not process:
+        return ""
+    path, size = ctypes.create_unicode_buffer(500), wintypes.DWORD(500)
+    kernel32.QueryFullProcessImageNameW(ctypes.c_void_p(process), 0, path, ctypes.byref(size))
+    kernel32.CloseHandle(ctypes.c_void_p(process))
+    return Path(path.value).stem.lower()
+
+
+def to_front(handle):
+    if not handle or not user32.IsWindow(ctypes.c_void_p(handle)):
+        return
+    if user32.IsIconic(ctypes.c_void_p(handle)):
+        user32.ShowWindow(ctypes.c_void_p(handle), 9)  # restore
+    if user32.GetForegroundWindow() != handle:
+        # Windows only lets a program switch windows just after some input. F24 does nothing in apps.
+        user32.keybd_event(0x87, 0, 0, 0)
+        user32.keybd_event(0x87, 0, 2, 0)
+        user32.SetForegroundWindow(ctypes.c_void_p(handle))
+
+
+class Desktop:
+    def __init__(self, only=None):
+        """only: for testing, refuse to touch any window but this one."""
+        self._only = only
+        self._mouse, self._keyboard = Mouse(), Keyboard()
+        self._uia = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+        self._want = self._uia.CreateCacheRequest()
+        for number in PROPERTIES.values():
+            self._want.AddProperty(number)
+        self._home = self._working_on = None
+        self._size = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+    # --- Giving the screen to the agent and back to you ---
+
+    def take_over(self):
+        """Move the window you spoke from out of the way, so the agent sees your apps."""
+        user32.GetAsyncKeyState(STOP_KEY)  # forget earlier presses
+        if self._only:
+            return
+        self._home = user32.GetForegroundWindow()
+        user32.ShowWindow(ctypes.c_void_p(self._home), 6)  # minimise
+        time.sleep(0.4)
+        if self._working_on and self._working_on != self._home:
+            to_front(self._working_on)
+            time.sleep(0.2)
+
+    def hand_back(self):
+        if self._home:
+            self._working_on = user32.GetForegroundWindow()
+            to_front(self._home)
+
+    def close(self):
+        pass  # your apps stay open
+
+    def _check_stop(self):
+        x, y = self._mouse.position
+        if user32.GetAsyncKeyState(STOP_KEY) or (x <= 2 and y <= 2):
+            raise Stopped("You stopped the agent.")
+
+    # --- Looking ---
+
+    def _elements(self, handle) -> list[dict]:
+        """Everything Windows knows about what's inside a window."""
+        try:
+            found = self._uia.ElementFromHandle(ctypes.c_void_p(handle)).FindAllBuildCache(
+                UIA.TreeScope_Descendants, self._uia.CreateTrueCondition(), self._want)
+            return [self._details(found.GetElement(i)) for i in range(min(found.Length, 3000))]
+        except Exception:  # the window is closing or not answering
+            return []
+
+    @staticmethod
+    def _details(element) -> dict:
+        return {name: element.GetCachedPropertyValue(number) for name, number in PROPERTIES.items()}
+
+    @staticmethod
+    def _state(e) -> str:
+        states = []
+        if e["toggle"] in (0, 1):
+            states.append("ON" if e["toggle"] else "OFF")
+        if e["selected"]:
+            states.append("selected")
+        if e["expanded"] in (0, 1):
+            states.append("open" if e["expanded"] else "closed")
+        if not e["enabled"]:
+            states.append("disabled")
+        if e["password"]:
+            states.append("password box")
+        elif e["kind"] == 50004:
+            states.append(f'contains "{str(e["value"])[:60]}"' if e["value"] else "empty")
+        return ", ".join(states)
+
+    def _windows_in_front(self) -> list:
+        """The window in front, plus any menu or pop-up its program is showing above it."""
+        front = user32.GetForegroundWindow()
+        if not front:
+            return []
+        pid, owner = wintypes.DWORD(), wintypes.DWORD()
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(front), ctypes.byref(pid))
+        above = []
+        user32.GetWindow.restype = ctypes.c_void_p
+        handle = user32.GetWindow(ctypes.c_void_p(front), 3)  # the one just above
+        while handle and len(above) < 50:
+            user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(owner))
+            if owner.value == pid.value and user32.IsWindowVisible(ctypes.c_void_p(handle)):
+                above.append(handle)
+            handle = user32.GetWindow(ctypes.c_void_p(handle), 3)
+        return [*reversed(above), front]
+
+    def _controls(self, elements) -> list[dict]:
+        width, height = self._size
+        found, seen = [], set()
+        # A web page's own controls come first; the browser's toolbar and tabs are rarely what you mean.
+        page = next((e["box"] for e in elements if e["kind"] == DOCUMENT and e["box"]), None)
+        if page:
+            left, top, w, h = page
+            elements = sorted(elements, key=lambda e: not (e["box"] and left <= e["box"][0] < left + w
+                                                           and top <= e["box"][1] < top + h))
+        for e in elements:
+            name = re.sub(r"\s+", " ", str(e["name"] or "")).strip()[:70]
+            if e["kind"] not in KINDS or not name or e["offscreen"] or not e["box"]:
+                continue
+            left, top, w, h = e["box"]
+            x, y = left + w / 2, top + h / 2
+            if w < 5 or h < 5 or not (0 <= x < width and 0 <= y < height) or (name, int(x), int(y)) in seen:
+                continue
+            seen.add((name, int(x), int(y)))
+            found.append({"number": len(found) + 1, "kind": KINDS[e["kind"]], "name": name, "state": self._state(e),
+                          "x": round(x / width * 1000), "y": round(y / height * 1000)})
+            if len(found) >= MAX_CONTROLS:
+                break
+        return found
+
+    def screenshot(self) -> bytes:
+        picture = ImageGrab.grab()
+        picture = picture.resize((PICTURE_WIDTH, round(picture.height * PICTURE_WIDTH / picture.width)), Image.LANCZOS)
+        out = io.BytesIO()
+        picture.save(out, "PNG")
+        return out.getvalue()
+
+    def observe(self) -> dict:
+        first = self.screenshot()
+        time.sleep(0.4)
+        png = self.screenshot()
+        self._looked_at = user32.GetForegroundWindow()
+        elements = self._everything_in_front()
+        in_browser = bool(self._looked_at) and program(self._looked_at) in BROWSERS
+        for _ in range(5):  # browsers list a page's contents only a moment after it loads
+            if self._page_is_listed(elements, in_browser):
+                break
+            time.sleep(0.4)
+            elements = self._everything_in_front()
+        problem = next((str(e["name"]).strip()[:150] for e in elements if e["kind"] == TEXT and not e["offscreen"]
+                        and len(str(e["name"])) <= 200 and PROBLEM.search(str(e["name"]).strip())), "")
+        return {"png": png, "controls": self._controls(elements), "problem": problem,
+                "moving": difference(first, png) > 0.004}
+
+    def _everything_in_front(self) -> list[dict]:
+        return [e for handle in self._windows_in_front() for e in self._elements(handle)]
+
+    @staticmethod
+    def _page_is_listed(elements, in_browser) -> bool:
+        """False if there should be a web page but nothing with a name in it yet."""
+        page = next((i for i, e in enumerate(elements) if e["kind"] == DOCUMENT), None)
+        if page is None:
+            return not in_browser
+        left, top, w, h = elements[page]["box"] or (0, 0, 0, 0)
+        return any(e["name"] and e["box"] and left <= e["box"][0] < left + w and top <= e["box"][1] < top + h
+                   for e in elements[page + 1:])
+
+    def _address(self) -> str:
+        front = user32.GetForegroundWindow()
+        if not front or program(front) not in BROWSERS:
+            return ""
+        return next((e["value"] for e in self._elements(front) if e["kind"] == DOCUMENT and e["value"]), "")
+
+    def location(self) -> str:
+        front = user32.GetForegroundWindow()
+        address = self._address()
+        return f"{address} in the window " * bool(address) + f'"{window_title(front) if front else "Windows desktop"}"'
+
+    def human_check(self) -> bool:
+        return any(HUMAN_CHECK_TEXT.search(str(e["name"])) for e in self._elements(user32.GetForegroundWindow())
+                   if not e["offscreen"] and e["name"])
+
+    def _point(self, args, prefix=""):
+        return tuple(int(args[prefix + axis] / 1000 * size) for axis, size in zip("xy", self._size))
+
+    def what_is_at(self, args) -> str:
+        if "x" not in args or "y" not in args:
+            return ""
+        try:
+            element = self._uia.ElementFromPointBuildCache(wintypes.POINT(*self._point(args)), self._want)
+            walker, e = self._uia.ControlViewWalker, None
+            for _ in range(4):  # an icon or label inside a button counts as the button
+                details = self._details(element)
+                e = e or details
+                if details["kind"] in KINDS:
+                    e = details
+                    break
+                element = walker.GetParentElementBuildCache(element, self._want)
+                if not element:
+                    break
+            state = {0: " (OFF)", 1: " (ON)"}.get(e["toggle"], "")
+            return f"{KINDS.get(e['kind'], 'area')}: {str(e['name'] or '(no name)').strip()[:80]}{state}"
+        except Exception:
+            return "unknown"
+
+    # --- Acting ---
+
+    def needs_ok(self, name, args) -> str:
+        """Why you should be asked first, whatever the model thinks. Empty if there's no need."""
+        front = user32.GetForegroundWindow()
+        where = window_title(front) if front else "the desktop"
+        keys = str(args.get("key", "")).lower().replace(" ", "")
+        if name in ("type", "press_key", "hotkey") and (program(front) in POWERFUL if front else False):
+            return f"Type or press keys in {where!r}, which can run commands"
+        if name == "press_key" and re.search(r"win|cmd|meta|alt\+f4|del(ete)?$", keys):
+            return f"Press {args['key']} in {where!r}"
+        if (name == "type" and args.get("press_enter")) or (name == "press_key" and keys.endswith(("enter", "return"))):
+            box = self._focused()
+            if not (box and SEARCH_BOX.search(str(box["name"]))):
+                what = f"Type {args['text']!r} and press" if name == "type" else "Press"
+                return f"{what} Enter in {where!r}, which may send or submit it"
+        return ""
+
+    def _focused(self):
+        try:
+            return self._details(self._uia.GetFocusedElementBuildCache(self._want))
+        except Exception:
+            return None
+
+    def execute(self, name: str, args: dict) -> dict:
+        self._check_stop()
+        try:
+            front = user32.GetForegroundWindow()
+            if self._only and front != self._only:
+                raise Stopped("Another window came to the front, so the test stopped.")
+            if name not in ("open_app", "navigate", "open_new_tab", "wait", "take_screenshot") and front != self._looked_at:
+                raise ValueError("A different window came to the front, so nothing was done. Look again.")
+            extra = self._run(name, args) or {}
+            time.sleep(0.7)  # let the app react
+            return {"status": "ok", **extra}
+        except Stopped:
+            raise
+        except Exception as e:
+            return {"error": str(e)[:500]}
+
+    def _press(self, text):
+        keys = keys_in(text)
+        for key in keys:
+            self._keyboard.press(key)
+        for key in reversed(keys):
+            self._keyboard.release(key)
+
+    def _go_to(self, url, new_tab):
+        url = Browser._web_address(url)
+        front = user32.GetForegroundWindow()
+        if front and program(front) in BROWSERS:
+            self._press("ctrl+t" if new_tab else "ctrl+l")
+            time.sleep(0.4)
+            self._keyboard.type(url)
+            time.sleep(0.2)
+            self._press("delete")  # drop the browser's own suggestion
+            self._press("enter")
+        else:
+            os.startfile(url)  # your default browser, with your logins
+        time.sleep(2)
+
+    def _run(self, name, a):
+        if name == "open_app":
+            before = set(apps._windows())
+            result = apps.open_app(a["name"])
+            time.sleep(0.5)
+            new = [h for h in apps._windows() if h not in before]
+            if new and user32.GetForegroundWindow() not in new:
+                to_front(new[0])
+            return result
+        if name in ("navigate", "open_new_tab"):
+            return self._go_to(a["url"], new_tab=name == "open_new_tab")
+        if name in ("click", "double_click", "triple_click", "right_click", "middle_click"):
+            self._mouse.position = self._point(a)
+            time.sleep(0.05)
+            button = {"right_click": Button.right, "middle_click": Button.middle}.get(name, Button.left)
+            self._mouse.click(button, {"double_click": 2, "triple_click": 3}.get(name, 1))
+        elif name in ("hover", "move"):
+            x, y = self._point(a)
+            self._mouse.position = (x - 3, y)  # a tiny movement makes hidden buttons appear
+            time.sleep(0.05)
+            self._mouse.position = (x, y)
+        elif name == "type":
+            box = self._focused()
+            if box and box["password"]:
+                raise ValueError("That is a password box. The user must type it themselves.")
+            if a.get("replace"):
+                self._press("ctrl+a")
+            self._keyboard.type(a["text"])
+            if a.get("press_enter"):
+                self._press("enter")
+        elif name == "press_key":
+            self._press(a["key"])
+        elif name == "hotkey":
+            self._press("+".join(a["keys"]))
+        elif name == "scroll":
+            self._mouse.position = self._point(a)
+            dx, dy = {"up": (0, 5), "down": (0, -5), "left": (-5, 0), "right": (5, 0)}[a["direction"]]
+            self._mouse.scroll(dx, dy)
+        elif name == "go_back":
+            self._press("alt+left")
+            time.sleep(1)
+        elif name == "wait":
+            time.sleep(min(a.get("seconds", 1), 30))
+        elif name != "take_screenshot":
+            raise ValueError(f"Unknown action: {name}")

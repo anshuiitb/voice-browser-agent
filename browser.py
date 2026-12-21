@@ -1,7 +1,6 @@
 """The 'hands': turns Gemini's actions into real browser input.
 
-To go desktop-wide later, write a class with the same three methods
-(screenshot, location, execute) using PyAutoGUI. agent.py's graph stays as is.
+desktop.py has the same methods for the whole computer, so agent.py works with either.
 """
 import io
 import os
@@ -243,6 +242,16 @@ class Browser:
             }""", list(self._point(args)))
         except Exception:
             return "unknown"
+
+    # Only desktop.py needs these: the browser has its own window and its own mouse.
+    def take_over(self):
+        pass
+
+    def hand_back(self):
+        pass
+
+    def needs_ok(self, name, args) -> str:
+        return ""
 
     def location(self) -> str:
         return self.page.url

@@ -111,6 +111,9 @@ def build_agent(brain, screen, confirm, recorder=None):
             safety = args.get("safety_decision")
             if call.name == "open_app" and not asked_for(args.get("name", ""), state["task"]):
                 safety = safety or {"explanation": f"Open the app {args.get('name')!r}, which you didn't mention"}
+            why = screen.needs_ok(call.name, args)
+            if why:
+                safety = safety or {"explanation": why}
             if safety:
                 question = safety.get("explanation", call.name)
                 with span("waiting_for_you"):

@@ -2,6 +2,7 @@
 
     uv run python scorecard.py            (all of them)
     uv run python scorecard.py meeting    (one page)
+    uv run python scorecard.py --desktop  (with the real mouse and keyboard: hands off while it runs)
 
 Uses the small pages in test_pages/, so nothing real is clicked. Each task is marked
 by the page's final state, not by what the model says it did.
@@ -48,15 +49,22 @@ TASKS = [  # page, task, what must be true at the end
 ]
 
 
-def main(only=""):
-    brain, timings = LocalModel(), save_timings()
-    screen, passed, started = Browser(headless=True, start_url="about:blank"), 0, time.time()
+def main(only="", desktop=False):
+    brain, timings = LocalModel(desktop=desktop), save_timings()
+    screen, passed, started = Browser(headless=not desktop, start_url="about:blank"), 0, time.time()
+    hands = screen
+    if desktop:
+        from desktop import Desktop, to_front, user32
+        screen.page.goto((PAGES / "settings.html").as_uri())
+        time.sleep(1)
+        window = next(h for h, title in apps._windows().items() if title.startswith("Settings - ") and "Edge" in title)
+        hands = Desktop(only=window)
     results, opened = [], []
 
     def pretend_to_open(name):  # so scoring doesn't fill the screen with apps
         opened.append(apps.find(name, apps.installed()))
         return {"opened_app": opened[-1], "its_window": opened[-1]}
-    browser.open_app = pretend_to_open
+    browser.open_app = apps.open_app = pretend_to_open
     tasks = [t for t in TASKS if only in t[0]]
     for page, task, wanted in tasks:
         name, _, options = page.partition("?")
@@ -64,14 +72,21 @@ def main(only=""):
         opened.clear()
         screen.page.mouse.move(1300, 850)
         screen.page.goto((PAGES / name).as_uri() + (f"?{options}" if options else ""))
+        if desktop:
+            user32.SetCursorPos(1700, 1000)
+            to_front(window)
+            time.sleep(0.5)
         try:
-            answer = run_task(build_agent(brain, screen, lambda _: True), screen, task)
+            answer = run_task(build_agent(brain, hands, lambda _: True), hands, task)
         except Exception as e:
             answer = f"Error: {e}"
+            if desktop and "topped" in answer:
+                print(answer)
+                break
         try:
             state = screen.page.evaluate("window.s") or {}
-        except Exception:
-            state, answer = {}, "THE PAGE CRASHED. " + answer
+        except Exception as e:
+            state, answer = {}, f"COULDN'T READ THE PAGE ({str(e).splitlines()[0][:60]}). {answer}"
         state["apps"] = list(opened)
         # Running out of steps isn't a pass, even if the page happens to end up right.
         good = all(state.get(k) == v for k, v in wanted.items()) and not answer.startswith("Stopped after")
@@ -84,4 +99,4 @@ def main(only=""):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:2])
+    main(*[a for a in sys.argv[1:] if a != "--desktop"][:1], desktop="--desktop" in sys.argv)

@@ -6,6 +6,7 @@ import pytest
 
 import main
 from gemini import Gemini
+import local_model
 from local_model import LocalModel, schema_for
 
 CONTROLS = [{"number": 1, "kind": "button", "name": "Pause", "state": "", "x": 30, "y": 790},
@@ -95,12 +96,14 @@ def test_setup_problems_are_explained(failure, message):
 def test_choosing_the_brain(monkeypatch):
     monkeypatch.delenv("BRAIN", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    assert isinstance(main.choose_brain(), LocalModel)
+    assert isinstance(main.choose_brain(desktop=True), LocalModel)
     monkeypatch.setenv("BRAIN", "gemini")
     with pytest.raises(SystemExit):
-        main.choose_brain()
+        main.choose_brain(desktop=False)
     monkeypatch.setenv("GEMINI_API_KEY", "x")
-    assert isinstance(main.choose_brain(), Gemini)
+    assert isinstance(main.choose_brain(desktop=False), Gemini)
+    with pytest.raises(SystemExit):  # it would see the whole screen
+        main.choose_brain(desktop=True)
 
 
 @pytest.mark.parametrize("record", [False, True])
@@ -109,11 +112,12 @@ def test_recording_is_off_unless_asked_for(monkeypatch, tmp_path, record):
     monkeypatch.setenv("BRAIN", "local")
     monkeypatch.setattr(main, "load_dotenv", lambda: None)
     monkeypatch.setattr(main, "Transcriber", lambda: NS(name="stub"))
-    monkeypatch.setattr(main, "Browser", lambda **_: NS(close=lambda: None, screenshot=lambda: b""))
+    monkeypatch.setattr(main, "Browser", lambda **_: NS(close=lambda: None, screenshot=lambda: b"",
+                                                      take_over=lambda: None, hand_back=lambda: None))
     monkeypatch.setattr(main, "run_task", lambda *_: "ok")
     typed = iter(["hello", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(typed))
-    main.main(record) if record else main.main()
+    main.main(record, browser=True) if record else main.main(browser=True)
     assert (tmp_path / "logs").exists() is record
 
 
@@ -138,3 +142,43 @@ def test_errors_do_not_lead_to_help_pages():
     m.ask(input=[{"type": "text", "text": "open the help page"}, START[1], {"type": "text", "text": json.dumps(broken)}])
     question = sent[3]["messages"][1]["content"]
     assert "Learn more" in question and "still there after" not in question
+
+
+def test_a_button_that_vanished_counts_as_worked():
+    m, sent = model({"action": "click", "control": 1}, {"action": "click", "control": 1}, {"action": "done", "text": "ok"})
+    m.ask(input=START)
+    m.ask(input=result(hit="button: Skip ad", now_there="area: (no name)", screen_changed=True), previous_interaction_id="1")
+    assert "Skip ad. It has gone from the screen now" in sent[1]["messages"][1]["content"]
+    m.ask(input=result(hit="button: Pause", now_there="area: (no name)", screen_changed=True), previous_interaction_id="1")
+    assert "Pause, which is now area" in sent[2]["messages"][1]["content"]  # Pause is still in the list
+
+
+def test_window_buttons_are_only_offered_when_asked_for():
+    close = {"number": 4, "kind": "button", "name": "Close", "state": "", "x": 985, "y": 20}
+    popup = {**close, "number": 5, "name": "Close", "y": 400}
+    now = {"type": "text", "text": json.dumps({**SCREEN, "controls": [*CONTROLS, close, popup]})}
+    m, sent = model(*[{"action": "done", "text": "ok"}] * 2)
+    m._prompt = local_model.DESKTOP_PROMPT
+    m.ask(input=[*START[:2], now])
+    m.ask(input=[{"type": "text", "text": "close this window"}, START[1], now])
+    first, second = (s["messages"][1]["content"] for s in sent)
+    assert "4. button" not in first and "5. button" in first and "4. button" in second
+
+
+def test_does_not_press_something_other_than_it_said():
+    wrong = {"action": "click", "control": 1, "intent": "Click the 'Dark mode' switch"}
+    m, sent = model(wrong, {**wrong, "control": 3})
+    args = m.ask(input=START).steps[0].arguments
+    assert args["x"] == 800 and len(sent) == 2
+    assert 'control 1 is "Pause", which is something else' in sent[1]["messages"][1]["content"]
+    m, _ = model(wrong, wrong)
+    assert m.ask(input=START).steps[0].name == "wait"
+
+
+def test_last_result_is_spelled_out():
+    m, sent = model({"action": "click", "control": 1}, {"action": "wait"}, {"action": "done", "text": "ok"})
+    m.ask(input=START)
+    m.ask(input=result(hit="button: Start camera", now_there="button: Stop camera", screen_changed=True), previous_interaction_id="1")
+    assert "last action: it is ON or running now" in sent[1]["messages"][1]["content"]
+    m.ask(input=result(screen_changed=True), previous_interaction_id="1")
+    assert "Result of your last action" not in sent[2]["messages"][1]["content"]

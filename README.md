@@ -1,10 +1,11 @@
-# Voice browser agent
+# Voice agent
 
-Speak a task and an AI model carries it out in a browser.
+Speak a task and an AI model carries it out on your computer, using your own apps and browsers.
 
 - `voice.py`: live speech-to-text on this computer (Whisper)
 - `agent.py`: the LangGraph loop: look at the screen, act, repeat
-- `browser.py`: clicks, typing and tabs, using Playwright and Edge
+- `desktop.py`: sees the screen and uses the real mouse and keyboard, in any app
+- `browser.py`: the separate-browser version, using Playwright
 - `apps.py`: opens apps from the Start menu by name
 - `local_model.py`: the default brain, Qwen3.5 4B running in Ollama on this computer
 - `gemini.py`: the backup brain, Gemini
@@ -19,24 +20,24 @@ ollama pull qwen3.5:4b
 uv run python main.py
 ```
 
-## Stay signed in
+## Using it
 
-The agent has its own browser profile. Sign in once, by hand, in a normal window it can't see:
+No browser opens at the start. Say what you want, such as "open Chrome", "open YouTube" or "open Spotify".
+Your own Edge, Chrome and apps are used, with your own logins. The window you spoke from is minimised while
+the agent works, and comes back when it needs an answer or is done.
 
-```powershell
-uv run python main.py --login
-```
+**To stop it:** press F9, or push the mouse into the top-left corner. It stops before its next action.
+Leave the mouse and keyboard alone while it works. It uses the main screen only.
 
-That opens YouTube and chess.com. Add other addresses after `--login` if you like. Close the window when
-you're done. Logins are kept in `.voice-browser-agent` in your user folder, not in this project; delete that
-folder to sign out of everything. Put `BROWSER=chrome` in `.env` to use Chrome instead of Edge.
+It opens apps by their Start menu names, asks first if you didn't name the app, and never opens uninstallers
+or scripts.
 
-The agent can act as you on these sites, so only sign in where you're happy with that.
+## The separate browser
 
-## Open apps
-
-Say "open Spotify" or any other app in your Start menu. It only opens the app; it can't use what's inside yet.
-It asks first if you didn't name the app, and never opens uninstallers or scripts.
+`uv run python main.py --browser` keeps the agent inside its own browser window, away from your apps.
+To sign in there, run `uv run python main.py --login` once and sign in by hand. Those logins are kept in
+`.voice-browser-agent` in your user folder; delete that folder to forget them. Put `BROWSER=chrome` in
+`.env` to use Chrome there instead of Edge.
 
 ## Switch to Gemini
 
@@ -46,6 +47,8 @@ Put these in a `.env` file. Remove the `BRAIN` line to go back to the local mode
 BRAIN=gemini
 GEMINI_API_KEY=your-key
 ```
+
+This only works with `--browser`, so pictures of your whole screen are never sent to Google.
 
 With Gemini, screenshots and your task are sent to Google. With the local model they stay on this computer.
 
@@ -67,6 +70,7 @@ Recordings include whatever was on screen, so don't share them carelessly.
 
 `uv run python scorecard.py` runs 25 fixed tasks on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
+Add `--desktop` to use the real mouse and keyboard, and keep your hands off while it runs.
 
 ## Measure speed (testing only)
 
@@ -96,7 +100,9 @@ What you said, screenshots, page text, answers and error details are not, unless
 
 ## Safety
 
-The agent asks before actions that look sensitive, such as signing in or buying, and stops at
-"are you human?" checks. Neither is perfect, so watch it while it works.
+The agent can act as you in any app you're signed in to. It asks before actions that look sensitive, such as
+buying, sending, deleting or signing in, before pressing Enter anywhere but a search or address box, and before
+typing in a terminal. It never types into password boxes, does nothing if another window pops up, and stops at
+"are you human?" checks. None of this is perfect, so watch it while it works.
 
 Tests: `uv run pytest`
