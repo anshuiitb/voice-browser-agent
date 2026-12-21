@@ -37,8 +37,9 @@ class Recorder:
         self.task, self.count, self.rows = task, 0, []
         self._save()
 
-    def step(self, seen: bytes, name: str, args: dict, landed_on: str, outcome: dict):
+    def step(self, view: dict, name: str, args: dict, landed_on: str, outcome: dict):
         self.count += 1
+        seen = view["png"]
         plain = f"{self.count:02}.png"
         (self.folder / plain).write_bytes(seen)
         shown = plain
@@ -47,17 +48,21 @@ class Recorder:
             (self.folder / shown).write_bytes(draw_aim(seen, args["x"], args["y"]))
         with open(self.folder / "steps.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"task": self.task, "image": plain, "action": name, "args": args,
-                                "landed_on": landed_on, "outcome": outcome}) + "\n")
+                                "landed_on": landed_on, "outcome": outcome,
+                                "view": {"controls": view["controls"], "something_is_moving": view["moving"]}}) + "\n")
         say = lambda value: html.escape(str(value))  # noqa: E731
         self.rows.append(
             f"<h2>{self.count}. {say(name)}</h2><p><b>Model said:</b> {say(args.get('intent', ''))}<br>"
             f"<b>Exact answer:</b> <code>{say(json.dumps(args))}</code><br>"
             f"<b>Landed on:</b> {say(landed_on or 'not a click')}<br>"
-            f"<b>Result:</b> {say(outcome.get('error', 'ok'))}</p><img src='{shown}'>")
+            f"<b>Result:</b> {say(outcome.get('error', 'ok'))}"
+            f"{say('; now it is ' + outcome['now_there']) if 'now_there' in outcome else ''}"
+            f"{'; nothing visible changed' if outcome.get('screen_changed') is False else ''}</p><img src='{shown}'>")
         self._save()
 
-    def finish(self, answer: str):
-        self.rows.append(f"<h2>Answer</h2><p>{html.escape(answer)}</p>")
+    def finish(self, answer: str, final_screen: bytes):
+        (self.folder / "final.png").write_bytes(final_screen)
+        self.rows.append(f"<h2>Answer</h2><p>{html.escape(answer)}</p><p><b>Screen at the end:</b></p><img src='final.png'>")
         self._save()
 
     def _save(self):

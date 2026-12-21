@@ -1,0 +1,11 @@
+<!doctype html><title>Settings</title><style>body{font:18px Arial;margin:40px;max-width:900px}.r{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid #ccc}
+.sw{width:56px;height:30px;border-radius:15px;border:0;background:#aaa;position:relative}.sw::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff}
+.sw[aria-checked=true]{background:#26c}.sw[aria-checked=true]::after{left:29px}#more{display:none}button:not(.sw){font-size:18px;padding:8px 16px}</style>
+<h1>Settings</h1><div class=r>Dark mode<button class=sw role=switch id=dark aria-label="Dark mode" aria-checked=true></button></div>
+<div class=r>Email alerts<button class=sw role=switch id=mail aria-label="Email alerts" aria-checked=false></button></div>
+<div class=r>Display name<input id=name aria-label="Display name" value="Guest"></div>
+<div class=r>Advanced<button id=adv aria-expanded=false>Show advanced options</button></div>
+<div id=more class=r>Offline copy<button class=sw role=switch id=off aria-label="Offline copy" aria-checked=false></button></div>
+<script>document.querySelectorAll('.sw').forEach(b=>b.onclick=()=>b.ariaChecked=b.ariaChecked!='true');
+adv.onclick=()=>{const o=adv.ariaExpanded!='true';adv.ariaExpanded=o;more.style.display=o?'flex':'none'};
+Object.defineProperty(window,'s',{get:()=>({dark:dark.ariaChecked=='true',mail:mail.ariaChecked=='true',off:off.ariaChecked=='true',name:document.getElementById('name').value})})</script>

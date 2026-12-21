@@ -1,15 +1,16 @@
 """The 'brain loop', as a LangGraph graph:
 
-    START -> think -> act -> think -> ... -> END
+    START -> think -> act and check -> think -> ... -> END
 
 think: send the model the task or the latest results, get back actions or an answer
-act:   run those actions, take a new screenshot
+act:   run those actions, look again, and report what really changed
 """
 import base64
 import json
 import re
 from typing import Any, TypedDict
 
+from browser import difference
 from langgraph.graph import END, START, StateGraph
 
 MAX_STEPS = 30
@@ -28,7 +29,7 @@ TOOLS = [
 
 class State(TypedDict, total=False):
     message: list[dict]          # what we send to Gemini next
-    seen: bytes                  # the screenshot the model is looking at
+    view: dict                   # what the model is looking at: picture, controls, movement
     interaction_id: str | None   # Gemini keeps the history; this points to it
     calls: list[Any]             # actions Gemini asked for
     answer: str
@@ -39,9 +40,17 @@ def image(png: bytes) -> dict:
     return {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"}
 
 
+def about(view: dict) -> dict:
+    return {"controls": view["controls"], "something_is_moving": view["moving"]}
+
+
 def build_agent(brain, screen, confirm, recorder=None):
     """confirm(explanation) -> bool is asked before actions flagged as sensitive.
     brain is Gemini or LocalModel: anything with a matching ask()."""
+
+    def note(state, *step):
+        if recorder:
+            recorder.step(state["view"], *step)
 
     def think(state: State) -> State:
         extra = {}
@@ -61,31 +70,40 @@ def build_agent(brain, screen, confirm, recorder=None):
         }
 
     def act(state: State) -> State:
-        results = []
+        results, view = [], state["view"]
         for call in state["calls"]:
             args = dict(call.arguments or {})
             print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
             if screen.human_check() or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
+                note(state, call.name, args, "", {"error": "stopped at a human check"})
                 return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
             outcome = {}
             safety = args.get("safety_decision")
             if safety:
-                if not confirm(safety.get("explanation", call.name)):
+                question = safety.get("explanation", call.name)
+                if not confirm(question):
+                    note(state, call.name, args, "", {"error": f"you said no to: {question}"})
                     return {"calls": [], "answer": "Stopped: you declined that action."}
                 outcome["safety_acknowledgement"] = True
-            landed_on = screen.what_is_at(args) if recorder else ""
+            hit = screen.what_is_at(args)
             outcome.update(screen.execute(call.name, args))
-            if recorder:
-                recorder.step(state["seen"], call.name, args, landed_on, outcome)
-            seen = screen.screenshot()
+            after = screen.what_is_at(args)
+            new_view = screen.observe()
+            if hit:
+                outcome["hit"] = hit
+                if after != hit:
+                    outcome["now_there"] = after
+            outcome["screen_changed"] = difference(view["png"], new_view["png"]) > 0.001
+            note({"view": view}, call.name, args, hit, outcome)
+            view = new_view
             results.append({
                 "type": "function_result", "name": call.name, "call_id": call.id,
                 "result": [
-                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome})},
-                    image(seen),
+                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome, **about(view)})},
+                    image(view["png"]),
                 ],
             })
-        return {"message": results, "seen": seen}
+        return {"message": results, "view": view}
 
     def after_think(state: State):
         if not state["calls"]:
@@ -107,6 +125,8 @@ def build_agent(brain, screen, confirm, recorder=None):
 
 
 def run_task(agent, screen, task: str) -> str:
-    seen = screen.screenshot()
-    start = {"seen": seen, "message": [{"type": "text", "text": task}, image(seen)]}
+    view = screen.observe()
+    start = {"view": view, "message": [
+        {"type": "text", "text": task}, image(view["png"]),
+        {"type": "text", "text": json.dumps({"url": screen.location(), **about(view)})}]}
     return agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})["answer"]

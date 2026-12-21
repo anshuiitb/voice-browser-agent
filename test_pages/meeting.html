@@ -1,0 +1,11 @@
+<!doctype html><title>Team call</title><style>body{font:18px Arial;margin:30px}button,[role=tab]{font-size:18px;padding:10px 18px;margin:6px;border:1px solid #888;border-radius:8px;background:#eee}[aria-selected=true]{background:#26c;color:#fff}li{margin:12px 0}#cap{padding:14px;background:#222;color:#fff}</style>
+<h1>Team call</h1><div><button id=cam></button><button id=hand></button><button id=capb></button><button id=vpn></button><button id=leave>Leave call</button></div>
+<p id=cap>Captions: ...so the launch is on Tuesday.</p>
+<div role=tablist><span role=tab tabindex=0>Monday</span><span role=tab tabindex=0>Wednesday</span><span role=tab tabindex=0>Friday</span></div>
+<ul><li><label><input type=checkbox checked> Send agenda</label><li><label><input type=checkbox> Book room</label><li><label><input type=checkbox> Order lunch</label></ul>
+<script>
+// None of these need the word list to be about video players: it is a check on other kinds of app.
+window.s={camera:false,hand:false,captions:true,vpn:true,left:false,day:'Monday',get agenda(){return box[0].checked},get room(){return box[1].checked},get lunch(){return box[2].checked}};
+const box=document.querySelectorAll('input'),tabs=document.querySelectorAll('[role=tab]');
+function draw(){cam.textContent=s.camera?'Stop camera':'Start camera';hand.textContent=s.hand?'Lower hand':'Raise hand';capb.textContent=s.captions?'Hide captions':'Show captions';vpn.textContent=s.vpn?'Disconnect VPN':'Connect VPN';cap.style.display=s.captions?'':'none';tabs.forEach(t=>t.ariaSelected=t.textContent==s.day)}
+cam.onclick=()=>{s.camera=!s.camera;draw()};hand.onclick=()=>{s.hand=!s.hand;draw()};capb.onclick=()=>{s.captions=!s.captions;draw()};vpn.onclick=()=>{s.vpn=!s.vpn;draw()};leave.onclick=()=>{s.left=true};tabs.forEach(t=>t.onclick=()=>{s.day=t.textContent;draw()});draw()</script>

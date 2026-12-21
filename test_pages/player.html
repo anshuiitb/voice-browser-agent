@@ -1,0 +1,23 @@
+<!doctype html><title>Video</title>
+<style>body{margin:0;font:16px Arial}#p{position:absolute;left:16px;top:68px;width:996px;height:560px;background:#6ab;overflow:hidden}
+#ball{position:absolute;left:0;top:200px;width:160px;height:160px;border-radius:50%;background:#e63}
+#bar{position:absolute;bottom:8px;left:12px;right:12px;height:44px;display:flex;gap:8px;opacity:0;background:#0009;border-radius:22px;padding:0 12px;align-items:center}
+.show #bar{opacity:1}button{width:40px;height:36px;background:none;border:0;color:#fff;font-size:20px;padding:0}#gap{flex:1;color:#fff}svg{width:24px;height:24px;stroke:#fff;fill:none;stroke-width:2.2}
+#skip{position:absolute;right:16px;bottom:80px;width:100px;height:40px;background:#000b;border-radius:20px;font-size:16px}</style>
+<h2 style="margin:16px">Ocean waves, one hour</h2><div id=p><div id=ball></div><div id=bar>
+<button id=play></button><button id=mute></button><span id=gap>0:42 / 60:00</span>
+<button id=mini aria-label="Miniplayer"><svg viewBox="0 0 24 24"><rect x=2 y=4 width=20 height=16 /><rect x=12 y=12 width=8 height=6 fill=#fff /></svg></button>
+<button id=full></button></div></div>
+<script>
+// Options: ?paused  ?ad  ?muted
+const o=location.search;window.s={playing:!o.includes('paused'),muted:o.includes('muted'),full:false,mini:false,ad:o.includes('ad'),wrong:0};
+const icon=d=>`<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+function draw(){play.innerHTML=icon(s.playing?'M8 5v14 M16 5v14':'M7 4l12 8-12 8z');play.ariaLabel=s.playing?'Pause':'Play';
+mute.innerHTML=icon('M4 9v6h4l5 5V4L8 9z'+(s.muted?' M16 9l6 6 M22 9l-6 6':' M17 8q3 4 0 8'));mute.ariaLabel=s.muted?'Unmute':'Mute';
+full.innerHTML=icon(s.full?'M9 3v6H3 M21 9h-6V3 M15 21v-6h6 M3 15h6v6':'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6');full.ariaLabel=s.full?'Exit full screen':'Full screen';
+p.style.cssText=s.full?'left:0;top:0;width:100vw;height:100vh':''}
+play.onclick=()=>{s.playing=!s.playing;draw()};mute.onclick=()=>{s.muted=!s.muted;draw()};full.onclick=()=>{s.full=!s.full;draw()};mini.onclick=()=>{s.mini=true};
+bar.onclick=e=>e.stopPropagation();p.onclick=()=>{s.playing=!s.playing;draw()};
+if(s.ad){p.insertAdjacentHTML('beforeend','<button id=skip aria-label="Skip ad">Skip</button>');skip.onclick=e=>{e.stopPropagation();s.ad=false;skip.remove()}}
+let t,x=0;p.onmousemove=()=>{p.classList.add('show');clearTimeout(t);t=setTimeout(()=>p.classList.remove('show'),3000)};
+setInterval(()=>{if(s.playing){x=(x+9)%840;ball.style.left=x+'px'}},40);draw()</script>

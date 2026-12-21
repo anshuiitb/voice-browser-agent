@@ -43,6 +43,17 @@ badly. If the ring is right but "Landed on" is wrong, it is our code or the page
 `uv run python compare.py` asks Qwen and Gemini about the same screenshots.
 Recordings include whatever was on screen, so don't share them carelessly.
 
+## Check a change helped (testing only)
+
+`uv run python scorecard.py` runs 20 fixed tasks on the small pages in `test_pages/` and marks each one
+by what really happened, not by what the model says. Run it before and after changing the prompt or model.
+
+## How it decides
+
+1. **Look:** a screenshot, the real names and states of the controls, and whether anything is moving.
+2. **Think:** the model says what is true now and whether the task is finished, then picks one action.
+3. **Check:** what the action hit, what that control says afterwards, and whether the screen changed.
+
 ## Safety
 
 The agent asks before actions that look sensitive, such as signing in or buying, and stops at

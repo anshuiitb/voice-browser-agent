@@ -6,13 +6,18 @@ import pytest
 
 import main
 from gemini import Gemini
-from local_model import SCHEMA, LocalModel
+from local_model import LocalModel, schema_for
 
-START = [{"type": "text", "text": "open youtube"}, {"type": "image", "data": "PNG1"}]
+CONTROLS = [{"number": 1, "kind": "button", "name": "Pause", "state": "", "x": 30, "y": 790},
+            {"number": 2, "kind": "button", "name": "Place order", "state": "", "x": 500, "y": 600},
+            {"number": 3, "kind": "switch", "name": "Dark mode", "state": "ON", "x": 800, "y": 200}]
+SCREEN = {"url": "https://a.test", "controls": CONTROLS, "something_is_moving": True}
+START = [{"type": "text", "text": "open youtube"}, {"type": "image", "data": "PNG1"},
+         {"type": "text", "text": json.dumps(SCREEN)}]
 
 
 def result(**text):
-    return [{"result": [{"type": "text", "text": json.dumps(text)}, {"type": "image", "data": "PNG2"}]}]
+    return [{"result": [{"type": "text", "text": json.dumps({**SCREEN, **text})}, {"type": "image", "data": "PNG2"}]}]
 
 
 def model(*replies):
@@ -25,7 +30,7 @@ def model(*replies):
             raise reply
         if isinstance(reply, int):
             return NS(status_code=reply)
-        body = {"message": {"content": __import__("json").dumps({"intent": "x", "sensitive": False, **reply})}}
+        body = {"message": {"content": __import__("json").dumps({"now": "n", "intent": "x", "sensitive": False, **reply})}}
         return NS(status_code=200, raise_for_status=lambda: None, json=lambda: body)
     return LocalModel(post=post), sent
 
@@ -40,18 +45,42 @@ def test_steps_history_and_finish():
     assert user["images"] == ["PNG2"] and "FAILED: offline" in user["content"]
 
 
-def test_every_action_must_be_complete():
-    shapes = {s["properties"]["action"]["enum"][0]: s["required"] for s in SCHEMA["anyOf"]}
-    assert "url" in shapes["open_new_tab"] and {"x", "y"} <= set(shapes["click"])
+def test_model_can_only_pick_real_controls():
+    shapes = {s["properties"]["action"]["enum"][0]: s["properties"] for s in schema_for(CONTROLS)["anyOf"]}
+    assert shapes["click"]["control"]["enum"] == [1, 2, 3]
+    assert "url" in shapes["navigate"] and list(shapes["click"])[:2] == ["now", "finished"]
+    assert "click" not in [s["properties"]["action"]["enum"][0] for s in schema_for([])["anyOf"]]
+
+
+def test_model_is_told_what_is_true_now():
+    m, sent = model({"action": "click", "control": 1}, {"action": "done", "text": "ok"})
+    args = m.ask(input=START).steps[0].arguments
+    assert (args["x"], args["y"]) == (30, 790)
+    question = sent[0]["messages"][1]["content"]
+    assert '1. button "Pause" (it is PLAYING now)' in question and '"Dark mode" (ON)' in question
+    assert "something is moving" in question
+    m.ask(input=result(hit="button: Pause", now_there="button: Play", screen_changed=False), previous_interaction_id="1")
+    history = sent[1]["messages"][1]["content"]
+    assert "now button: Play (it is PAUSED" in history and "nothing visible changed" in history
+
+
+def test_memory_is_cleared_between_tasks():
+    m, sent = model(*[{"action": "done", "text": "ok"}] * 3)
+    m.requests = 20
+    m.ask(input=START)
+    assert sent[0]["keep_alive"] == 0 and m.requests == 1
+    m.ask(input=START)
+    assert len(sent) == 3
 
 
 @pytest.mark.parametrize("reply, asks", [
     ({"intent": "Click the search box"}, False),
     ({"intent": "Click Place order"}, True),
+    ({"action": "click", "control": 2, "intent": "Continue"}, True),  # the button's real name counts
     ({"intent": "Click the button", "sensitive": True}, True),
 ])
 def test_risky_actions_ask_first(reply, asks):
-    m, _ = model({"action": "click", "x": 1, "y": 1, **reply})
+    m, _ = model({"action": "click_at", "x": 1, "y": 1, **reply})
     assert ("safety_decision" in m.ask(input=START).steps[0].arguments) is asks
 
 
@@ -80,7 +109,7 @@ def test_recording_is_off_unless_asked_for(monkeypatch, tmp_path, record):
     monkeypatch.setenv("BRAIN", "local")
     monkeypatch.setattr(main, "load_dotenv", lambda: None)
     monkeypatch.setattr(main, "Transcriber", lambda: NS(name="stub"))
-    monkeypatch.setattr(main, "Browser", lambda: NS(close=lambda: None))
+    monkeypatch.setattr(main, "Browser", lambda: NS(close=lambda: None, screenshot=lambda: b""))
     monkeypatch.setattr(main, "run_task", lambda *_: "ok")
     typed = iter(["hello", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(typed))

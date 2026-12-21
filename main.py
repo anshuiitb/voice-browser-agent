@@ -54,7 +54,7 @@ def main(record=False):
                 answer = run_task(build_agent(brain, screen, confirm, recorder), screen, task)
                 print(answer)
                 if recorder:
-                    recorder.finish(answer)
+                    recorder.finish(answer, screen.screenshot())
                     print(f"Steps recorded: {recorder.folder / 'report.html'}")
             except Exception as e:
                 if "safety violations" in str(e):

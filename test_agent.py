@@ -1,6 +1,7 @@
 """Real LangGraph loop and real Edge, with a scripted stand-in for Gemini."""
 import contextlib
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 from urllib.parse import quote
 
@@ -122,10 +123,10 @@ def test_carries_on_after_the_tab_or_window_is_closed(screen):
 def test_recording_shows_aim_and_what_was_hit(screen, tmp_path):
     recorder = Recorder("say <hello>", root=tmp_path)
     g = FakeGemini([call("click", x=500, y=500, intent="Click the box")], [say("Done")])
-    recorder.finish(run_task(build_agent(g, screen, lambda _: False, recorder), screen, "x"))
+    recorder.finish(run_task(build_agent(g, screen, lambda _: False, recorder), screen, "x"), screen.screenshot())
     step = json.loads((recorder.folder / "steps.jsonl").read_text())
     assert step["landed_on"] == "input: box" and step["args"]["x"] == 500
-    assert (recorder.folder / "01_aim.png").exists()
+    assert (recorder.folder / "01_aim.png").exists() and (recorder.folder / "final.png").exists()
     assert "say &lt;hello&gt;" in (recorder.folder / "report.html").read_text()
 
 
@@ -136,3 +137,30 @@ def test_reopens_a_crashed_page(screen):
             crashed.goto("chrome://crash", timeout=5000)
     assert screen._crashed
     assert screen.screenshot() and screen.page != crashed and not screen._crashed
+
+
+def test_reads_names_states_and_movement(screen):
+    screen.page.goto((Path(__file__).parent / "test_pages/settings.html").as_uri())
+    view = screen.observe()
+    states = {c["name"]: c["state"] for c in view["controls"]}
+    assert states["Dark mode"] == "ON" and states["Email alerts"] == "OFF"
+    assert states["Display name"] == 'contains "Guest"' and states["Show advanced options"] == "closed"
+    assert "Offline copy" not in states and not view["moving"]
+    screen.page.goto((Path(__file__).parent / "test_pages/player.html").as_uri())
+    assert screen.observe()["moving"]
+
+
+def test_result_says_what_changed(screen):
+    screen.page.set_content("<button id=b style='position:fixed;inset:0;width:100%' onclick=\"b.innerText='Play'\">Pause</button>")
+    g = FakeGemini([call("click", x=500, y=500)], [call("click", x=500, y=500)], [say("Done")])
+    run_task(build_agent(g, screen, lambda _: True), screen, "x")
+    first, second = (json.loads(g.sent[i]["input"][0]["result"][0]["text"]) for i in (1, 2))
+    assert (first["hit"], first["now_there"], first["screen_changed"]) == ("button: Pause", "button: Play", True)
+    assert "now_there" not in second
+
+
+def test_declined_actions_are_recorded(screen, tmp_path):
+    recorder = Recorder("x", root=tmp_path)
+    risky = call("click", x=500, y=500, safety_decision={"explanation": "Buy it"})
+    run_task(build_agent(FakeGemini([risky]), screen, lambda _: False, recorder), screen, "x")
+    assert "you said no to: Buy it" in (recorder.folder / "steps.jsonl").read_text()

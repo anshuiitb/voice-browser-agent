@@ -3,10 +3,12 @@
 To go desktop-wide later, write a class with the same three methods
 (screenshot, location, execute) using PyAutoGUI. agent.py's graph stays as is.
 """
+import io
 import re
 import struct
 from urllib.parse import urlparse
 
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 WIDTH, HEIGHT = 1440, 900  # only for hidden test windows
@@ -30,6 +32,49 @@ HUMAN_CHECK_FRAME = re.compile(r"recaptcha/(api2|enterprise)/bframe|hcaptcha\.co
 
 def key(name: str) -> str:
     return KEYS.get(name.lower().replace("_", ""), name)
+
+
+# Lists what can be pressed or filled in, with its real name and state.
+# On the desktop, Windows' accessibility tree can give the same list.
+CONTROLS_JS = """() => {
+    const kinds = "button, a[href], input:not([type=hidden]), textarea, select, summary, [role=button], " +
+        "[role=switch], [role=checkbox], [role=tab], [role=menuitem], [role=option], [role=combobox], [role=textbox]";
+    const found = [];
+    for (const e of document.querySelectorAll(kinds)) {
+        const box = e.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        if (box.width < 5 || box.height < 5 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+        if (!e.checkVisibility({visibilityProperty: true})) continue;
+        const top = document.elementFromPoint(x, y);
+        if (!top || !(e.contains(top) || top.contains(e))) continue;  // covered by something else
+        const label = e.labels && e.labels[0] && e.labels[0].innerText;
+        const name = (e.getAttribute("aria-label") || label || e.title || e.placeholder || e.innerText || e.name || "")
+            .trim().replace(/\\s+/g, " ").slice(0, 70);
+        if (!name) continue;
+        const state = [];
+        const on = e.getAttribute("aria-checked") || e.getAttribute("aria-pressed") ||
+            (["checkbox", "radio"].includes(e.type) ? String(e.checked) : null);
+        if (on) state.push(on === "true" ? "ON" : "OFF");
+        if (e.getAttribute("aria-selected") === "true") state.push("selected");
+        if (e.hasAttribute("aria-expanded")) state.push(e.getAttribute("aria-expanded") === "true" ? "open" : "closed");
+        if (e.disabled || e.getAttribute("aria-disabled") === "true") state.push("disabled");
+        const fillable = e.matches("textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])");
+        if (e.type === "password") state.push("password box");
+        else if (fillable) state.push(e.value ? `contains "${e.value.slice(0, 60)}"` : "empty");
+        const kind = e.getAttribute("role") || {A: "link", INPUT: fillable ? "text box" : e.type, TEXTAREA: "text box"}[e.tagName]
+            || e.tagName.toLowerCase();
+        found.push({kind, name, state: state.join(", "), x: x / innerWidth * 1000, y: y / innerHeight * 1000});
+        if (found.length >= 60) break;
+    }
+    return found;
+}"""
+
+
+def difference(png_a: bytes, png_b: bytes) -> float:
+    """How much of the picture differs, from 0 to 1."""
+    a, b = (Image.open(io.BytesIO(p)).convert("L").resize((160, 100)) for p in (png_a, png_b))
+    counts = ImageChops.difference(a, b).histogram()
+    return sum(counts[12:]) / sum(counts)
 
 
 class Browser:
@@ -94,6 +139,19 @@ class Browser:
         self._size = struct.unpack(">II", png[16:24])  # clicks are scaled to exactly this picture
         return png
 
+    def observe(self) -> dict:
+        """Everything the model may know: the picture, the controls, and if anything is moving."""
+        first = self.screenshot()
+        self.page.wait_for_timeout(400)
+        png = self.screenshot()
+        try:
+            controls = self.page.evaluate(CONTROLS_JS)
+        except Exception:  # the page is changing; the picture still works
+            controls = []
+        for number, control in enumerate(controls, 1):
+            control.update(number=number, x=round(control["x"]), y=round(control["y"]))
+        return {"png": png, "controls": controls, "moving": difference(first, png) > 0.004}
+
     def what_is_at(self, args) -> str:
         """Name whatever is under a click, to compare with what the model meant to hit."""
         if "x" not in args or "y" not in args:
@@ -104,7 +162,9 @@ class Browser:
                 if (!at) return "nothing";
                 const e = at.closest("button, a, input, textarea, select, [role=button]") || at;
                 const name = e.getAttribute("aria-label") || e.title || e.placeholder || e.innerText || e.id || "";
-                return `${e.tagName.toLowerCase()}: ${name.trim().slice(0, 80) || "(no name)"}`;
+                const on = e.getAttribute("aria-checked") || e.getAttribute("aria-pressed");
+                return `${e.tagName.toLowerCase()}: ${name.trim().slice(0, 80) || "(no name)"}` +
+                    (on ? (on === "true" ? " (ON)" : " (OFF)") : "");
             }""", list(self._point(args)))
         except Exception:
             return "unknown"
@@ -169,6 +229,8 @@ class Browser:
             mouse.move(*self._point(a, "end_"), steps=15)
             mouse.up()
         elif name == "type":
+            if a.get("replace"):
+                keyboard.press("Control+A")
             keyboard.type(a["text"])
             if a.get("press_enter"):
                 keyboard.press("Enter")

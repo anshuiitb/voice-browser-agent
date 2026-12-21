@@ -34,7 +34,8 @@ def compare(folder: Path, brains: dict):
         step = json.loads(line)
         png = (folder / step["image"]).read_bytes()
         question = [{"type": "text", "text": step["task"]},
-                    {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"}]
+                    {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"},
+                    {"type": "text", "text": json.dumps({"url": "", **step["view"]})}]
         picture = png
         print(f"\nStep {number}")
         for name, (brain, colour) in brains.items():
