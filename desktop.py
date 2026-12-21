@@ -32,15 +32,21 @@ from comtypes.gen import UIAutomationClient as UIA  # noqa: E402  (made by the l
 
 PICTURE_WIDTH = 1440
 STOP_KEY = 0x78  # F9
-MAX_CONTROLS = 70
+MAX_CONTROLS, MAX_FROM_PAGE = 70, 42  # leave room for browser tabs, which come after the page
 KINDS = {50000: "button", 50031: "button", 50005: "link", 50004: "text box", 50002: "checkbox", 50013: "radio",
          50003: "combobox", 50007: "list item", 50011: "menu item", 50019: "tab", 50024: "tree item", 50015: "slider"}
-TEXT, DOCUMENT = 50020, 50030
+TEXT, DOCUMENT, TAB = 50020, 50030, 50019
+BROWSER_TAB = "browser tab"
 PROPERTIES = {"kind": 30003, "name": 30005, "box": 30001, "offscreen": 30022, "enabled": 30010, "password": 30019,
               "toggle": 30086, "selected": 30079, "expanded": 30070, "value": 30045}
 BROWSERS = ("msedge", "chrome", "brave", "firefox")
 # Anything typed here can change the computer itself.
 POWERFUL = ("windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty", "regedit", "mmc", "code")
+CLOSE_KEYS = ("alt+f4", "ctrl+w", "ctrl+f4", "ctrl+shift+w", "ctrl+q", "alt+space")
+# If the task is worded like this, a tab's name in it may be the one to keep.
+UNCLEAR = re.compile(r"\b(all|except|but|other|others|rest|not|don.?t|keep|only|every)\b", re.I)
+ORDINARY = {"close", "tab", "tabs", "the", "and", "edge", "chrome", "browser", "please", "can", "you", "that", "this",
+            "one", "with", "from", "for", "my", "microsoft", "google", "open", "new", "window"}
 SEARCH_BOX = re.compile(r"search|address|find|filter|url", re.I)
 PROBLEM = re.compile(
     r"^(sorry[,.]? |oops|uh[- ]oh|an (unknown |unexpected )?error|error\b|something went wrong|playback error|"
@@ -68,6 +74,11 @@ def keys_in(text: str) -> list:
             raise ValueError(f"Unknown key {name!r}")
         keys.append(key)
     return keys
+
+
+def tab_title(name: str) -> str:
+    """Edge and Chrome add notes such as ' - Memory usage - 23.9 MB' to a tab's name."""
+    return re.sub(r" - (Memory usage|High memory usage) - .*$", "", name)
 
 
 def window_title(handle) -> str:
@@ -196,11 +207,17 @@ class Desktop:
         found, seen = [], set()
         # A web page's own controls come first; the browser's toolbar and tabs are rarely what you mean.
         page = next((e["box"] for e in elements if e["kind"] == DOCUMENT and e["box"]), None)
-        if page:
+        from_page = 0
+
+        def place(e):
+            """0: in the page, 1: a browser tab, 2: the rest of the window"""
+            if not page or not e["box"]:
+                return 2
             left, top, w, h = page
-            elements = sorted(elements, key=lambda e: not (e["box"] and left <= e["box"][0] < left + w
-                                                           and top <= e["box"][1] < top + h))
-        for e in elements:
+            if left <= e["box"][0] < left + w and top <= e["box"][1] < top + h:
+                return 0
+            return 1 if e["kind"] == TAB else 2
+        for e in sorted(elements, key=place):
             name = re.sub(r"\s+", " ", str(e["name"] or "")).strip()[:70]
             if e["kind"] not in KINDS or not name or e["offscreen"] or not e["box"]:
                 continue
@@ -208,8 +225,17 @@ class Desktop:
             x, y = left + w / 2, top + h / 2
             if w < 5 or h < 5 or not (0 <= x < width and 0 <= y < height) or (name, int(x), int(y)) in seen:
                 continue
+            where, kind = place(e), KINDS[e["kind"]]
+            if where == 0:
+                from_page += 1
+                if from_page > MAX_FROM_PAGE:
+                    continue
+            if where == 1:
+                kind, name = BROWSER_TAB, tab_title(name)
+            elif where == 2 and page and name.lower() == "close tab":
+                continue  # these don't say which tab; close_tab does it properly
             seen.add((name, int(x), int(y)))
-            found.append({"number": len(found) + 1, "kind": KINDS[e["kind"]], "name": name, "state": self._state(e),
+            found.append({"number": len(found) + 1, "kind": kind, "name": name, "state": self._state(e),
                           "x": round(x / width * 1000), "y": round(y / height * 1000)})
             if len(found) >= MAX_CONTROLS:
                 break
@@ -296,6 +322,13 @@ class Desktop:
         """Why you should be asked first, whatever the model thinks. Empty if there's no need."""
         front = user32.GetForegroundWindow()
         where = window_title(front) if front else "the desktop"
+        if self._closes_window(name, args):
+            return f"Close the WHOLE window {where!r}"
+        if name == "close_tab":
+            words = set(re.findall(r"\w{3,}", args.get("task", "").lower())) - ORDINARY
+            title = args.get("tab", "")
+            if UNCLEAR.search(args.get("task", "")) or not any(w in title.lower() for w in words):
+                return f"Close the tab {title!r}"
         keys = str(args.get("key", "")).lower().replace(" ", "")
         if name in ("type", "press_key", "hotkey") and (program(front) in POWERFUL if front else False):
             return f"Type or press keys in {where!r}, which can run commands"
@@ -307,6 +340,42 @@ class Desktop:
                 what = f"Type {args['text']!r} and press" if name == "type" else "Press"
                 return f"{what} Enter in {where!r}, which may send or submit it"
         return ""
+
+    def _closes_window(self, name, args) -> bool:
+        """The X in a window's corner, or a shortcut for it. The model is never trusted with this."""
+        front = user32.GetForegroundWindow()
+        if not front:
+            return False
+        if name in ("press_key", "hotkey"):
+            keys = str(args.get("key") or "+".join(args.get("keys", []))).lower().replace(" ", "")
+            return keys.replace("control", "ctrl") in CLOSE_KEYS
+        if "click" not in name or "x" not in args:
+            return False
+        x, y = self._point(args)
+        box = wintypes.RECT()
+        user32.GetWindowRect(ctypes.c_void_p(front), ctypes.byref(box))
+        in_corner = box.right - 90 <= x <= box.right + 5 and box.top - 5 <= y <= box.top + 60
+        named_close = re.search(r": close( window| all.*)?$", self.what_is_at(args), re.I) and y <= box.top + 80
+        return bool(in_corner or named_close)
+
+    def _tabs(self) -> list[dict]:
+        return [c for c in self._controls(self._everything_in_front()) if c["kind"] == BROWSER_TAB]
+
+    def _close_tab(self, a) -> dict:
+        tabs = self._tabs()
+        wanted = next((t for t in tabs if t["name"] == a["tab"] and abs(t["x"] - a["x"]) <= 3), None)
+        if not wanted:
+            raise ValueError("That tab isn't there any more. Look again.")
+        if len(tabs) < 2:
+            raise ValueError("That is the only tab, so closing it would close the whole window. Tell the user.")
+        self._mouse.position = self._point(wanted)
+        time.sleep(0.05)
+        self._mouse.click(Button.middle, 1)  # closes exactly the tab under the mouse, in Edge and Chrome
+        time.sleep(0.8)
+        left = self._tabs()
+        if len(left) != len(tabs) - 1:
+            raise ValueError(f"There were {len(tabs)} tabs and now there are {len(left)}. Check before doing more.")
+        return {"closed_tab": wanted["name"], "tabs_left": len(left)}
 
     def _focused(self):
         try:
@@ -322,8 +391,13 @@ class Desktop:
                 raise Stopped("Another window came to the front, so the test stopped.")
             if name not in ("open_app", "navigate", "open_new_tab", "wait", "take_screenshot") and front != self._looked_at:
                 raise ValueError("A different window came to the front, so nothing was done. Look again.")
+            closing = self._closes_window(name, args)  # you were asked about this one
             extra = self._run(name, args) or {}
             time.sleep(0.7)  # let the app react
+            gone = front and not (user32.IsWindow(ctypes.c_void_p(front)) and user32.IsWindowVisible(ctypes.c_void_p(front)))
+            if gone and not closing and name not in ("open_app", "navigate", "open_new_tab"):
+                # Carrying on would act on whichever app is behind it.
+                raise Stopped("The window I was working in closed, so I stopped before touching anything else.")
             return {"status": "ok", **extra}
         except Stopped:
             raise
@@ -360,6 +434,8 @@ class Desktop:
             if new and user32.GetForegroundWindow() not in new:
                 to_front(new[0])
             return result
+        if name == "close_tab":
+            return self._close_tab(a)
         if name in ("navigate", "open_new_tab"):
             return self._go_to(a["url"], new_tab=name == "open_new_tab")
         if name in ("click", "double_click", "triple_click", "right_click", "middle_click"):

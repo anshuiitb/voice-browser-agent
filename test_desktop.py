@@ -78,3 +78,42 @@ def test_page_controls_come_before_the_toolbar(screen):
     found = screen._controls([e(50000, "Refresh", (10, 10, 20, 20)), e(50030, "Page", (0, 100, 1000, 900)),
                               e(50000, "Play", (50, 500, 20, 20)), e(50000, "New Tab", (90, 10, 20, 20))])
     assert [(c["number"], c["name"]) for c in found] == [(1, "Play"), (2, "Refresh"), (3, "New Tab")]
+
+
+def test_closing_a_whole_window_always_asks(screen, monkeypatch):
+    monkeypatch.setattr(desktop.user32, "GetWindowRect", staticmethod(lambda _, box: setattr(box._obj, "right", 1000)), raising=False)
+    monkeypatch.setattr(screen, "what_is_at", lambda a: "button: Play")
+    screen._size = 1000, 1000
+    assert "WHOLE window" in screen.needs_ok("click", {"x": 985, "y": 20})
+    assert not screen.needs_ok("click", {"x": 500, "y": 500})
+    monkeypatch.setattr(screen, "what_is_at", lambda a: "button: Close")
+    assert "WHOLE window" in screen.needs_ok("click", {"x": 300, "y": 20})
+    assert not screen.needs_ok("click", {"x": 500, "y": 500})  # a pop-up's own Close button
+    for keys in ("alt+f4", "Ctrl+W", "Control + Shift + W"):
+        assert "WHOLE window" in screen.needs_ok("press_key", {"key": keys})
+
+
+@pytest.mark.parametrize("task, asks", [
+    ("close the weather tab", False), ("close the music tab", True), ("close all tabs except weather", True)])
+def test_asks_if_the_tab_may_not_be_the_one_you_meant(screen, monkeypatch, task, asks):
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+    assert bool(screen.needs_ok("close_tab", {"tab": "Weather today", "task": task})) is asks
+
+
+def test_stops_if_its_window_disappears(screen, monkeypatch):
+    monkeypatch.setattr(desktop.user32, "IsWindow", staticmethod(lambda _: 0), raising=False)
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+    with pytest.raises(Stopped, match="before touching anything else"):
+        screen.execute("type", {"text": "hi"})
+
+
+def test_only_the_right_tab_is_closed(screen, monkeypatch):
+    tabs = [{"name": "Weather", "x": 10, "y": 1}, {"name": "Cats", "x": 20, "y": 1}]
+    screen._mouse = type("M", (), {"position": (500, 500), "click": lambda *_: tabs.pop(0)})()
+    screen._size = 1000, 1000
+    monkeypatch.setattr(desktop.user32, "IsWindow", staticmethod(lambda _: 1), raising=False)
+    monkeypatch.setattr(desktop.user32, "IsWindowVisible", staticmethod(lambda _: 1), raising=False)
+    monkeypatch.setattr(screen, "_tabs", lambda: list(tabs))
+    assert "isn't there" in screen.execute("close_tab", {"tab": "Music", "x": 10, "y": 1})["error"] and len(tabs) == 2
+    assert screen.execute("close_tab", {"tab": "Weather", "x": 10, "y": 1})["closed_tab"] == "Weather"
+    assert "only tab" in screen.execute("close_tab", {"tab": "Cats", "x": 20, "y": 1})["error"] and len(tabs) == 1

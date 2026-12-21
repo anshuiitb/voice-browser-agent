@@ -17,6 +17,7 @@ from timing import span
 from langgraph.graph import END, START, StateGraph
 
 MAX_STEPS = 30
+MAX_WAITS = 4  # waiting longer than this for a screen that isn't changing is pointless
 MAX_REPEATS = 2  # the same action in the same situation; a third time means it is stuck
 # "Are you human?" checks are for you, not the agent.
 HUMAN_CHECK = re.compile(r"captcha|not a robot|are (you )?human|google\.[a-z.]+/sorry/", re.I)
@@ -103,7 +104,8 @@ def build_agent(brain, screen, confirm, recorder=None):
             hit = screen.what_is_at(args)
             now = situation(view, screen.location(), call.name, args, hit)
             tried[now] = tried.get(now, 0) + 1
-            if tried[now] > MAX_REPEATS and call.name not in ("wait", "take_screenshot"):
+            limit = MAX_WAITS if call.name in ("wait", "take_screenshot") else MAX_REPEATS
+            if tried[now] > limit:
                 note({"view": view}, call.name, args, hit, {"error": "stopped: going in circles"})
                 says = f' The page says: "{view["problem"]}"' if view["problem"] else ""
                 return {"calls": [], "answer": f"I kept trying the same thing and it isn't working, so I stopped.{says}"}
@@ -111,7 +113,7 @@ def build_agent(brain, screen, confirm, recorder=None):
             safety = args.get("safety_decision")
             if call.name == "open_app" and not asked_for(args.get("name", ""), state["task"]):
                 safety = safety or {"explanation": f"Open the app {args.get('name')!r}, which you didn't mention"}
-            why = screen.needs_ok(call.name, args)
+            why = screen.needs_ok(call.name, {**args, "task": state["task"]})
             if why:
                 safety = safety or {"explanation": why}
             if safety:

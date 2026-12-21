@@ -102,7 +102,8 @@ What you said, screenshots, page text, answers and error details are not, unless
 
 The agent can act as you in any app you're signed in to. It asks before actions that look sensitive, such as
 buying, sending, deleting or signing in, before pressing Enter anywhere but a search or address box, and before
-typing in a terminal. It never types into password boxes, does nothing if another window pops up, and stops at
+typing in a terminal. It always asks before closing a whole window, closes tabs one at a time by name,
+and stops if the window it was working in disappears. It never types into password boxes, does nothing if another window pops up, and stops at
 "are you human?" checks. None of this is perfect, so watch it while it works.
 
 Tests: `uv run pytest`

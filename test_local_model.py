@@ -182,3 +182,23 @@ def test_last_result_is_spelled_out():
     assert "last action: it is ON or running now" in sent[1]["messages"][1]["content"]
     m.ask(input=result(screen_changed=True), previous_interaction_id="1")
     assert "Result of your last action" not in sent[2]["messages"][1]["content"]
+
+
+def test_closing_a_tab_names_the_tab():
+    tab = {"number": 4, "kind": "browser tab", "name": "Weather today", "state": "", "x": 200, "y": 20}
+    now = {"type": "text", "text": json.dumps({**SCREEN, "controls": [*CONTROLS, tab]})}
+    m, sent = model({"action": "close_tab", "control": 4, "intent": "Close the weather tab"}, {"action": "done", "text": "ok"})
+    step = m.ask(input=[*START[:2], now]).steps[0]
+    assert (step.name, step.arguments["tab"], step.arguments["x"]) == ("close_tab", "Weather today", 200)
+    m.ask(input=result(closed_tab="Weather today", tabs_left=3), previous_interaction_id="1")
+    assert "closed the tab 'Weather today'. 3 tabs are left" in sent[1]["messages"][1]["content"]
+    names = [s["properties"]["action"]["enum"][0] for s in schema_for(CONTROLS)["anyOf"]]
+    assert "close_tab" not in names
+
+
+@pytest.mark.parametrize("intent, does", [("Close the weather tab", "close_tab"), ("Switch to the weather tab", "click")])
+def test_clicking_a_tab_to_close_it_really_closes_it(intent, does):
+    tab = {"number": 4, "kind": "browser tab", "name": "Weather today", "state": "", "x": 200, "y": 20}
+    now = {"type": "text", "text": json.dumps({**SCREEN, "controls": [*CONTROLS, tab]})}
+    m, _ = model({"action": "click", "control": 4, "intent": intent})
+    assert m.ask(input=[*START[:2], now]).steps[0].name == does

@@ -72,6 +72,8 @@ DESKTOP_PROMPT = PROMPT.replace("<<WHAT>>", "a Windows computer").replace("<<APP
 - The list shows the controls of the window in front. "Address" says which window that is.
 - Use open_app to open an app or bring it to the front, such as Microsoft Edge, Google Chrome, Spotify or Notepad.
   If the user names a browser, open that one first, then use navigate.
+- To close a browser tab, use close_tab with the number of that "browser tab". Close one at a time, only the ones
+  the user named. If none in the list fits, use done and say so. Never close anything the user did not name.
 - If the user only asked to open an app and its window is in front, use done.
 - YouTube, Gmail, chess.com and other websites are not apps. Use navigate. It uses the browser in front,
   or opens the user's usual browser if another app is in front.
@@ -90,6 +92,7 @@ ACTIONS = {
     "hover": {"x": GRID, "y": GRID},
     "type": {"text": WORDS, "press_enter": {"type": "boolean"}},
     "press_key": {"key": WORDS},
+    "close_tab": {"control": GRID},
     "scroll": {"direction": {"type": "string", "enum": ["up", "down"]}},
     "go_back": {}, "wait": {},
     "done": {"text": WORDS},
@@ -110,6 +113,11 @@ def schema_for(controls):
         actions["click"] = {"control": {"type": "integer", "enum": [c["number"] for c in controls]}}
     else:
         del actions["click"]
+    tabs = [c["number"] for c in controls if c["kind"] == "browser tab"]
+    if tabs:
+        actions["close_tab"] = {"control": {"type": "integer", "enum": tabs}}
+    else:
+        del actions["close_tab"]
     return {"anyOf": [_shape(name, details) for name, details in actions.items()]}
 
 
@@ -147,7 +155,7 @@ WANTS_HELP = re.compile(r"\b(help|support|learn|troubleshoot|why|info)", re.I)
 
 # The window's own buttons, in its top edge. Pressing them by mistake hides or closes the app.
 WINDOW_BUTTON = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore|restore down|close|close tab)$", re.I)
-WANTS_WINDOW = re.compile(r"\b(minimi[sz]e|maximi[sz]e|restore|close|exit|quit|window|tab)\b", re.I)
+WANTS_WINDOW = re.compile(r"^(?!.*\btabs?\b).*\b(minimi[sz]e|maximi[sz]e|restore|close|exit|quit|window)\b", re.I)
 
 
 # A small model can miss its own "sensitive" rule, so these words also ask you first.
@@ -213,7 +221,7 @@ class LocalModel:
     @staticmethod
     def _not_what_it_said(action, controls) -> str:
         """It says "click 'Start camera'" but gives the number of the Back button."""
-        if action["action"] != "click" or not re.search(r"['\"][^'\"]{2,60}['\"]", action["intent"]):
+        if action["action"] not in ("click", "close_tab") or not re.search(r"['\"][^'\"]{2,60}['\"]", action["intent"]):
             return ""
         target = next(c for c in controls if c["number"] == action["control"])
         words = set(re.findall(r"\w{2,}", target["name"].lower()))
@@ -244,6 +252,8 @@ class LocalModel:
         text = " -> done"
         if "opened_app" in result:
             return f"{text}, the app {result['opened_app']} is open (window: {result['its_window']})"
+        if "closed_tab" in result:
+            return f"{text}, closed the tab {result['closed_tab']!r}. {result['tabs_left']} tabs are left"
         if "hit" in result:
             text += f", pressed {result['hit']}"
         pressed = result.get("hit", "").partition(": ")[2]
@@ -296,11 +306,16 @@ class LocalModel:
         if name == "type":
             args["replace"] = True
         about = action["intent"]
-        if name == "click":
+        if name in ("click", "close_tab"):
             number = args["control"]
             target = next(c for c in controls if c["number"] == number)
             args.update(x=target["x"], y=target["y"], control=describe(target))
-            if target["kind"] != "link":  # link text is often just a headline
+            # A small model often says "close the tab" but only clicks on it, which just switches to it.
+            if target["kind"] == "browser tab" and re.search(r"\bclos(e|ing)\b", action["intent"], re.I):
+                name = "close_tab"
+            if name == "close_tab":
+                args["tab"] = target["name"]
+            elif target["kind"] != "link":  # link text is often just a headline
                 about += f" ({target['name']})"
         if name == "click_at":
             name = "click"
