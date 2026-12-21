@@ -2,16 +2,21 @@
 
     START -> think -> act -> think -> ... -> END
 
-think: send Gemini the task or the latest results, get back actions or an answer
+think: send the model the task or the latest results, get back actions or an answer
 act:   run those actions, take a new screenshot
 """
 import base64
 import json
+import re
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 MAX_STEPS = 30
+# "Are you human?" checks are for you, not the agent.
+HUMAN_CHECK = re.compile(r"captcha|not a robot|are (you )?human|google\.[a-z.]+/sorry/", re.I)
+HUMAN_CHECK_MESSAGE = ("This page wants to check you're human, so I stopped. "
+                       "Complete it in the browser yourself, then ask me again.")
 TOOLS = [
     {"type": "computer_use", "environment": "browser", "enable_prompt_injection_detection": True},
     # Our own extra action: Gemini's built-in browser actions can't open a tab.
@@ -33,14 +38,15 @@ def image(png: bytes) -> dict:
     return {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"}
 
 
-def build_agent(gemini, screen, confirm):
-    """confirm(explanation) -> bool is asked before actions Gemini flags as sensitive."""
+def build_agent(brain, screen, confirm):
+    """confirm(explanation) -> bool is asked before actions flagged as sensitive.
+    brain is Gemini or LocalModel: anything with a matching ask()."""
 
     def think(state: State) -> State:
         extra = {}
         if state.get("interaction_id"):
             extra["previous_interaction_id"] = state["interaction_id"]
-        reply = gemini.ask(input=state["message"], tools=TOOLS, **extra)
+        reply = brain.ask(input=state["message"], tools=TOOLS, **extra)
         text = " ".join(
             block.text
             for step in reply.steps if step.type == "model_output"
@@ -58,6 +64,8 @@ def build_agent(gemini, screen, confirm):
         for call in state["calls"]:
             args = dict(call.arguments or {})
             print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
+            if screen.human_check() or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
+                return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
             outcome = {}
             safety = args.get("safety_decision")
             if safety:

@@ -5,25 +5,37 @@ from dotenv import load_dotenv
 from agent import build_agent, run_task
 from browser import Browser
 from gemini import MODELS, Gemini, make_client
+from local_model import LocalModel
 from voice import Transcriber, listen
 
 
 def confirm(explanation: str) -> bool:
-    return input(f"\nGemini wants approval: {explanation}\nAllow? [y/N] ").strip().lower() == "y"
+    return input(f"\nThe agent wants approval: {explanation}\nAllow? [y/N] ").strip().lower() == "y"
 
 
-def main():
-    load_dotenv()
+def choose_brain():
+    """BRAIN=local (default) or BRAIN=gemini, set in .env."""
+    brain = os.getenv("BRAIN", "local").strip().lower()
+    if brain == "local":
+        return LocalModel()
+    if brain != "gemini":
+        raise SystemExit("BRAIN in .env must be local or gemini")
     if not os.getenv("GEMINI_API_KEY"):
         raise SystemExit("Add your key to a .env file first: GEMINI_API_KEY=...")
     # Set GEMINI_MODEL in .env to use only that model.
     models = [os.environ["GEMINI_MODEL"]] if os.getenv("GEMINI_MODEL") else MODELS
-    gemini = Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
+    return Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
+
+
+def main():
+    load_dotenv()
+    brain = choose_brain()
+    print(f"Brain: {type(brain).__name__}")
     print("Loading the speech model...")
     transcribe = Transcriber()
     print(f"Speech model: {transcribe.name}")
     screen = Browser()
-    agent = build_agent(gemini, screen, confirm)
+    agent = build_agent(brain, screen, confirm)
     try:
         while True:
             typed = input("\nPress Enter to speak, or type a task (q to quit): ").strip()

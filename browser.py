@@ -3,6 +3,7 @@
 To go desktop-wide later, write a class with the same three methods
 (screenshot, location, execute) using PyAutoGUI. agent.py's graph stays as is.
 """
+import re
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
@@ -19,13 +20,19 @@ KEYS = {
     "pageup": "PageUp", "pagedown": "PageDown",
 }
 
+# Signs that a page is asking "are you human?"
+HUMAN_CHECK_TEXT = re.compile(
+    r"select all (squares|images)|made by a human|unusual traffic|not a robot|"
+    r"(verify|confirm|prove|checking)( that| if)? you( are|'re) (a )?human|verifying you are human", re.I)
+HUMAN_CHECK_FRAME = re.compile(r"recaptcha/(api2|enterprise)/bframe|hcaptcha\.com|challenges\.cloudflare\.com")
+
 
 def key(name: str) -> str:
     return KEYS.get(name.lower().replace("_", ""), name)
 
 
 class Browser:
-    def __init__(self, headless=False, start_url="https://www.google.com"):
+    def __init__(self, headless=False, start_url="https://duckduckgo.com"):
         self._pw = sync_playwright().start()
         try:
             # channel="msedge" uses the Edge already installed on Windows.
@@ -57,6 +64,21 @@ class Browser:
 
     def location(self) -> str:
         return self.page.url
+
+    def human_check(self) -> bool:
+        """Is a CAPTCHA or similar visible? Those are for the user, not the agent."""
+        for frame in self.page.frames:
+            try:
+                if frame != self.page.main_frame:
+                    if not frame.frame_element().is_visible():
+                        continue
+                    if HUMAN_CHECK_FRAME.search(frame.url):
+                        return True
+                if HUMAN_CHECK_TEXT.search(frame.locator("body").inner_text(timeout=1000)):
+                    return True
+            except Exception:  # the frame went away while loading
+                continue
+        return False
 
     def execute(self, name: str, args: dict) -> dict:
         """Run one action. Errors are returned so Gemini can try another way."""

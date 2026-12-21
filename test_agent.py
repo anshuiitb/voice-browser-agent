@@ -83,3 +83,17 @@ def test_new_tab_opens_switches_and_recovers_when_closed(screen):
     assert screen.location() == "https://example.test/" and len(first.context.pages) == 2
     screen.page.close()
     assert screen.page == first
+
+
+def test_never_attempts_human_checks(screen):
+    g = FakeGemini([call("click", x=500, y=500, intent="Click the checkbox to verify I'm not a robot")])
+    assert "yourself" in run_task(build_agent(g, screen, lambda _: True), screen, "x")
+    assert len(g.sent) == 1 and screen.page.evaluate("document.activeElement.id") != "box"
+
+
+def test_human_check_is_spotted_on_the_page_itself(screen):
+    screen.page.set_content("<p>Select all squares containing a duck:</p><input id=box>")
+    g = FakeGemini([call("click", x=20, y=60, intent="Click the first square")])
+    assert "yourself" in run_task(build_agent(g, screen, lambda _: True), screen, "x")
+    screen.page.set_content("<p>An article about ducks</p><p hidden>Select all squares</p>")
+    assert not screen.human_check()
