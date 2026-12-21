@@ -70,6 +70,24 @@ CONTROLS_JS = """() => {
 }"""
 
 
+# Finds an error message on the page, such as "Something went wrong". Only short text that
+# starts like an error counts, so an article about errors doesn't.
+PROBLEM_JS = """() => {
+    const error = /^(sorry[,.]? |oops|uh[- ]oh|an (unknown |unexpected )?error|error\\b|something went wrong|playback error|(this|the) (video|page|site|content|item)( is|'s|’s| isn't| isn’t| can't| can’t).{0,20}(unavailable|available|reached|found|played)|(unable|failed) to |can(no|'|’)t (play|load|connect|reach)|connection (lost|failed)|no internet|try again later)/i;
+    for (const e of document.querySelectorAll("body *")) {
+        if (["SCRIPT", "STYLE", "NOSCRIPT"].includes(e.tagName)) continue;
+        const own = [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
+        if (!own) continue;
+        const text = (e.innerText || "").trim().replace(/\\s+/g, " ");
+        if (text.length > 200 || !error.test(text)) continue;
+        const box = e.getBoundingClientRect();
+        if (box.width < 5 || box.height < 5 || box.bottom < 0 || box.top > innerHeight) continue;
+        if (e.checkVisibility({visibilityProperty: true, opacityProperty: true})) return text.slice(0, 150);
+    }
+    return "";
+}"""
+
+
 def difference(png_a: bytes, png_b: bytes) -> float:
     """How much of the picture differs, from 0 to 1."""
     a, b = (Image.open(io.BytesIO(p)).convert("L").resize((160, 100)) for p in (png_a, png_b))
@@ -145,12 +163,13 @@ class Browser:
         self.page.wait_for_timeout(400)
         png = self.screenshot()
         try:
-            controls = self.page.evaluate(CONTROLS_JS)
+            controls, problem = self.page.evaluate(CONTROLS_JS), self.page.evaluate(PROBLEM_JS)
         except Exception:  # the page is changing; the picture still works
-            controls = []
+            controls, problem = [], ""
         for number, control in enumerate(controls, 1):
             control.update(number=number, x=round(control["x"]), y=round(control["y"]))
-        return {"png": png, "controls": controls, "moving": difference(first, png) > 0.004}
+        return {"png": png, "controls": controls, "moving": difference(first, png) > 0.004,
+                "problem": problem}
 
     def what_is_at(self, args) -> str:
         """Name whatever is under a click, to compare with what the model meant to hit."""

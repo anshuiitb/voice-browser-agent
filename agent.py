@@ -6,6 +6,7 @@ think: send the model the task or the latest results, get back actions or an ans
 act:   run those actions, look again, and report what really changed
 """
 import base64
+import hashlib
 import json
 import re
 from typing import Any, TypedDict
@@ -15,6 +16,7 @@ from timing import span
 from langgraph.graph import END, START, StateGraph
 
 MAX_STEPS = 30
+MAX_REPEATS = 2  # the same action in the same situation; a third time means it is stuck
 # "Are you human?" checks are for you, not the agent.
 HUMAN_CHECK = re.compile(r"captcha|not a robot|are (you )?human|google\.[a-z.]+/sorry/", re.I)
 HUMAN_CHECK_MESSAGE = ("This page wants to check you're human, so I stopped. "
@@ -35,6 +37,7 @@ class State(TypedDict, total=False):
     calls: list[Any]             # actions Gemini asked for
     answer: str
     steps: int
+    tried: dict                  # how often each action was tried in each situation
 
 
 def image(png: bytes) -> dict:
@@ -42,7 +45,16 @@ def image(png: bytes) -> dict:
 
 
 def about(view: dict) -> dict:
-    return {"controls": view["controls"], "something_is_moving": view["moving"]}
+    return {"controls": view["controls"], "something_is_moving": view["moving"],
+            "page_problem": view["problem"]}
+
+
+def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
+    """The same value again means the same action on a screen that looks the same."""
+    controls = tuple((c["name"], c["state"]) for c in view["controls"])
+    picture = "" if view["moving"] else hashlib.sha256(view["png"]).hexdigest()
+    skip = ("intent", "safety_decision", "control") + (("x", "y") if hit else ())
+    return url, controls, picture, name, hit, json.dumps({k: v for k, v in args.items() if k not in skip})
 
 
 def build_agent(brain, screen, confirm, recorder=None):
@@ -73,7 +85,7 @@ def build_agent(brain, screen, confirm, recorder=None):
         }
 
     def act(state: State) -> State:
-        results, view = [], state["view"]
+        results, view, tried = [], state["view"], dict(state.get("tried", {}))
         for call in state["calls"]:
             args = dict(call.arguments or {})
             print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
@@ -82,6 +94,13 @@ def build_agent(brain, screen, confirm, recorder=None):
             if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
                 note(state, call.name, args, "", {"error": "stopped at a human check"})
                 return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
+            hit = screen.what_is_at(args)
+            now = situation(view, screen.location(), call.name, args, hit)
+            tried[now] = tried.get(now, 0) + 1
+            if tried[now] > MAX_REPEATS and call.name not in ("wait", "take_screenshot"):
+                note({"view": view}, call.name, args, hit, {"error": "stopped: going in circles"})
+                says = f' The page says: "{view["problem"]}"' if view["problem"] else ""
+                return {"calls": [], "answer": f"I kept trying the same thing and it isn't working, so I stopped.{says}"}
             outcome = {}
             safety = args.get("safety_decision")
             if safety:
@@ -92,7 +111,6 @@ def build_agent(brain, screen, confirm, recorder=None):
                     note(state, call.name, args, "", {"error": f"you said no to: {question}"})
                     return {"calls": [], "answer": "Stopped: you declined that action."}
                 outcome["safety_acknowledgement"] = True
-            hit = screen.what_is_at(args)
             with span("do_action", action=call.name):
                 outcome.update(screen.execute(call.name, args))
             after = screen.what_is_at(args)
@@ -102,7 +120,10 @@ def build_agent(brain, screen, confirm, recorder=None):
                 outcome["hit"] = hit
                 if after != hit:
                     outcome["now_there"] = after
-            outcome["screen_changed"] = difference(view["png"], new_view["png"]) > 0.001
+            # A new label can be too small to show in the picture, so compare the controls too.
+            states = [[(c["name"], c["state"]) for c in v["controls"]] for v in (view, new_view)]
+            outcome["screen_changed"] = ("now_there" in outcome or states[0] != states[1]
+                                         or difference(view["png"], new_view["png"]) > 0.001)
             note({"view": view}, call.name, args, hit, outcome)
             view = new_view
             results.append({
@@ -112,7 +133,7 @@ def build_agent(brain, screen, confirm, recorder=None):
                     image(view["png"]),
                 ],
             })
-        return {"message": results, "view": view}
+        return {"message": results, "view": view, "tried": tried}
 
     def after_think(state: State):
         if not state["calls"]:

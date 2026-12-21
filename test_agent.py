@@ -164,3 +164,41 @@ def test_declined_actions_are_recorded(screen, tmp_path):
     risky = call("click", x=500, y=500, safety_decision={"explanation": "Buy it"})
     run_task(build_agent(FakeGemini([risky]), screen, lambda _: False, recorder), screen, "x")
     assert "you said no to: Buy it" in (recorder.folder / "steps.jsonl").read_text()
+
+
+def open_page(screen, name):
+    screen.page.goto((Path(__file__).parent / "test_pages" / name).as_uri())
+
+
+def test_sees_errors_but_not_pages_about_errors(screen):
+    open_page(screen, "broken.html")
+    assert screen.observe()["problem"].startswith("Something went wrong")
+    for page in ("help.html", "player.html", "settings.html"):
+        open_page(screen, page)
+        assert screen.observe()["problem"] == ""
+
+
+def test_stops_when_going_in_circles(screen):
+    open_page(screen, "broken.html")
+    play = next(c for c in screen.observe()["controls"] if c["name"] == "Play")
+    g = FakeGemini([call("click", x=play["x"], y=play["y"])])
+    answer = run_task(build_agent(g, screen, lambda _: True), screen, "play")
+    # The first click only highlights the button, so the screens match from the second one on.
+    assert len(g.sent) <= 4 and "Something went wrong" in answer
+
+
+def test_repeating_is_fine_while_it_works(screen):
+    screen.page.set_content("<button style='position:fixed;inset:0;width:100%;font-size:90px' "
+                            "onclick='this.innerText=+this.innerText+1'>0</button>")
+    g = FakeGemini(*[[call("click", x=500, y=500)]] * 5, [say("Done")])
+    assert run_task(build_agent(g, screen, lambda _: True), screen, "press it 5 times") == "Done"
+    assert screen.page.inner_text("button") == "5"
+
+
+def test_small_label_changes_count_as_changes(screen):
+    screen.page.set_content("<button id=b style='font-size:5px' onclick=\"b.innerText='Stop'\">Start</button>")
+    button = screen.observe()["controls"][0]
+    g = FakeGemini([call("click", x=button["x"], y=button["y"])], [say("Done")])
+    run_task(build_agent(g, screen, lambda _: True), screen, "x")
+    result = json.loads(g.sent[1]["input"][0]["result"][0]["text"])
+    assert result["now_there"] == "button: Stop" and result["screen_changed"]

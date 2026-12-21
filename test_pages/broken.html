@@ -1,0 +1,10 @@
+<!doctype html><title>Video</title><style>body{font:18px Arial;margin:24px}#p{width:960px;height:540px;background:#111;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}a{color:#8bf}button{font-size:16px;padding:8px 16px}</style>
+<h2>Ocean waves, one hour</h2><div id=p></div>
+<script>
+// A player that fails. ?once is fixed by Retry; otherwise nothing fixes it.
+// here turns false if the agent ever wandered off to the help page.
+const left="left"+location.search;window.s={here:!sessionStorage[left],playing:false,tries:0};
+function draw(){p.innerHTML=s.playing?'<div>Playing ocean waves</div><button id=b aria-label="Pause">Pause</button>':
+'<div>Something went wrong. Refresh or try again later. <a href="help.html" onclick="sessionStorage[left]=1">Learn more</a></div><button id=r>Retry</button><button id=b aria-label="Play">Play</button>';
+b.onclick=()=>{if(s.playing){s.playing=false}draw()};if(window.r&&!s.playing)r.onclick=()=>{s.tries++;s.playing=location.search.includes('once');draw()}}
+draw()</script>

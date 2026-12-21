@@ -45,7 +45,7 @@ Recordings include whatever was on screen, so don't share them carelessly.
 
 ## Check a change helped (testing only)
 
-`uv run python scorecard.py` runs 20 fixed tasks on the small pages in `test_pages/` and marks each one
+`uv run python scorecard.py` runs 22 fixed tasks on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 
 ## Measure speed (testing only)

@@ -49,7 +49,8 @@ class Recorder:
         with open(self.folder / "steps.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"task": self.task, "image": plain, "action": name, "args": args,
                                 "landed_on": landed_on, "outcome": outcome,
-                                "view": {"controls": view["controls"], "something_is_moving": view["moving"]}}) + "\n")
+                                "view": {"controls": view["controls"], "something_is_moving": view["moving"],
+                                         "page_problem": view["problem"]}}) + "\n")
         say = lambda value: html.escape(str(value))  # noqa: E731
         self.rows.append(
             f"<h2>{self.count}. {say(name)}</h2><p><b>Model said:</b> {say(args.get('intent', ''))}<br>"

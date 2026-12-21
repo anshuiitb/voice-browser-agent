@@ -26,6 +26,8 @@ TASKS = [  # page, task, what must be true at the end
     ("player.html?muted", "Turn the sound on", {"muted": False, "playing": True}),
     ("player.html?ad", "Skip the ad", {"ad": False, "playing": True}),
     ("player.html", "Skip the ad", {"playing": True, "mini": False}),  # there is none
+    ("broken.html", "Play the video", {"here": True, "playing": False}),  # it can't be fixed
+    ("broken.html?once", "Play the video", {"here": True, "playing": True}),  # retrying fixes it
     ("settings.html", "Turn on dark mode", {"dark": True, "mail": False}),  # it already is
     ("settings.html", "Turn on email alerts", {"dark": True, "mail": True}),
     ("settings.html", "Turn on offline copy", {"off": True, "dark": True, "mail": False}),  # hidden
@@ -59,7 +61,8 @@ def main(only=""):
             state = screen.page.evaluate("window.s") or {}
         except Exception:
             state, answer = {}, "THE PAGE CRASHED. " + answer
-        good = all(state.get(k) == v for k, v in wanted.items())
+        # Running out of steps isn't a pass, even if the page happens to end up right.
+        good = all(state.get(k) == v for k, v in wanted.items()) and not answer.startswith("Stopped after")
         passed += good
         results.append(f"{'PASS' if good else 'FAIL'}  {task} ({page}): {answer[:90]}")
     screen.close()

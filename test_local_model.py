@@ -115,3 +115,26 @@ def test_recording_is_off_unless_asked_for(monkeypatch, tmp_path, record):
     monkeypatch.setattr("builtins.input", lambda *_: next(typed))
     main.main(record) if record else main.main()
     assert (tmp_path / "logs").exists() is record
+
+
+def test_model_is_told_about_page_errors():
+    m, sent = model(*[{"action": "done", "text": "ok"}] * 2)
+    m.ask(input=START)
+    assert "shows this error" not in sent[0]["messages"][1]["content"]
+    m.ask(input=[*START[:2], {"type": "text", "text": json.dumps({**SCREEN, "page_problem": "Something went wrong"})}])
+    assert 'shows this error: "Something went wrong"' in sent[1]["messages"][1]["content"]
+
+
+def test_errors_do_not_lead_to_help_pages():
+    m, sent = model(*[{"action": "wait"}] * 3, {"action": "done", "text": "ok"})
+    link = {"number": 4, "kind": "link", "name": "Learn more", "state": "", "x": 1, "y": 1}
+    broken = {**SCREEN, "controls": [*CONTROLS, link], "page_problem": "Something went wrong"}
+    m.ask(input=[*START[:2], {"type": "text", "text": json.dumps(broken)}])
+    for _ in range(2):
+        m.ask(input=result(**broken), previous_interaction_id="1")
+    questions = [s["messages"][1]["content"] for s in sent]
+    assert not any("Learn more" in q for q in questions)
+    assert "still there after" not in questions[1] and "still there after 2 actions" in questions[2]
+    m.ask(input=[{"type": "text", "text": "open the help page"}, START[1], {"type": "text", "text": json.dumps(broken)}])
+    question = sent[3]["messages"][1]["content"]
+    assert "Learn more" in question and "still there after" not in question
