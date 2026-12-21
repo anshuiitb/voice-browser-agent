@@ -72,3 +72,17 @@ def test_choosing_the_brain(monkeypatch):
         main.choose_brain()
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     assert isinstance(main.choose_brain(), Gemini)
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_recording_is_off_unless_asked_for(monkeypatch, tmp_path, record):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BRAIN", "local")
+    monkeypatch.setattr(main, "load_dotenv", lambda: None)
+    monkeypatch.setattr(main, "Transcriber", lambda: NS(name="stub"))
+    monkeypatch.setattr(main, "Browser", lambda: NS(close=lambda: None))
+    monkeypatch.setattr(main, "run_task", lambda *_: "ok")
+    typed = iter(["hello", "q"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(typed))
+    main.main(record) if record else main.main()
+    assert (tmp_path / "logs").exists() is record

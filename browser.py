@@ -4,11 +4,12 @@ To go desktop-wide later, write a class with the same three methods
 (screenshot, location, execute) using PyAutoGUI. agent.py's graph stays as is.
 """
 import re
+import struct
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
-WIDTH, HEIGHT = 1440, 900
+WIDTH, HEIGHT = 1440, 900  # only for hidden test windows
 KEYS = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "shift": "Shift",
     "meta": "Meta", "cmd": "Meta", "command": "Meta", "win": "Meta",
@@ -23,7 +24,7 @@ KEYS = {
 # Signs that a page is asking "are you human?"
 HUMAN_CHECK_TEXT = re.compile(
     r"select all (squares|images)|made by a human|unusual traffic|not a robot|"
-    r"(verify|confirm|prove|checking)( that| if)? you( are|'re) (a )?human|verifying you are human", re.I)
+    r"(verify|confirm|prove|checking)( that| if)? you( are|'re|’re) (a )?(human|not a (ro)?bot)|verifying you are human", re.I)
 HUMAN_CHECK_FRAME = re.compile(r"recaptcha/(api2|enterprise)/bframe|hcaptcha\.com|challenges\.cloudflare\.com")
 
 
@@ -33,34 +34,80 @@ def key(name: str) -> str:
 
 class Browser:
     def __init__(self, headless=False, start_url="https://duckduckgo.com"):
+        self._headless, self._start_url = headless, start_url
         self._pw = sync_playwright().start()
         try:
-            # channel="msedge" uses the Edge already installed on Windows.
-            self._browser = self._pw.chromium.launch(channel="msedge", headless=headless)
-            context = self._browser.new_context(viewport={"width": WIDTH, "height": HEIGHT})
-            # Links that open a new tab become the page the agent sees.
-            context.on("page", self._switch_to)
-            self.page = context.new_page()
-            self.page.goto(start_url)
+            self._open()
         except Exception:
             self._pw.stop()
             raise
 
+    def _open(self):
+        # channel="msedge" uses the Edge already installed on Windows.
+        self._browser = self._pw.chromium.launch(
+            channel="msedge", headless=self._headless, args=["--start-maximized"])
+        # A visible page follows its window, so maximise and full screen really work.
+        self._context = self._browser.new_context(
+            **({"viewport": {"width": WIDTH, "height": HEIGHT}} if self._headless else {"no_viewport": True}))
+        # Links that open a new tab become the page the agent sees.
+        self._context.on("page", self._switch_to)
+        self.page = self._context.new_page()
+        self.page.goto(self._start_url)
+
     def _switch_to(self, page):
-        self.page = page
+        self.page, self._crashed = page, False
         page.on("close", self._tab_closed)
+        page.on("crash", self._tab_crashed)
 
     def _tab_closed(self, page):
-        others = [p for p in page.context.pages if p != page]
+        others = [p for p in self._context.pages if p != page]
         if page == self.page and others:
             self.page = others[-1]
+
+    def _tab_crashed(self, page):
+        if page == self.page:
+            self._crashed = True
+
+    def ensure_open(self):
+        """Carry on if the page crashed, or the user closed the tab or the whole window."""
+        if self._crashed and self._browser.is_connected():
+            print("  [the page crashed, so I'm reopening it]")
+            crashed, address = self.page, self.page.url
+            self._context.new_page()  # becomes self.page
+            crashed.close()
+            self.page.goto(address, wait_until="domcontentloaded")
+            return
+        if self._browser.is_connected() and not self.page.is_closed():
+            return
+        print("  [the browser tab was closed, so I'm opening a new one]")
+        if self._browser.is_connected():
+            self._browser.close()
+        self._open()
 
     def close(self):
         self._browser.close()
         self._pw.stop()
 
     def screenshot(self) -> bytes:
-        return self.page.screenshot(type="png")
+        self.ensure_open()
+        png = self.page.screenshot(type="png", scale="css")
+        self._size = struct.unpack(">II", png[16:24])  # clicks are scaled to exactly this picture
+        return png
+
+    def what_is_at(self, args) -> str:
+        """Name whatever is under a click, to compare with what the model meant to hit."""
+        if "x" not in args or "y" not in args:
+            return ""
+        try:
+            return self.page.evaluate("""([x, y]) => {
+                const at = document.elementFromPoint(x, y);
+                if (!at) return "nothing";
+                const e = at.closest("button, a, input, textarea, select, [role=button]") || at;
+                const name = e.getAttribute("aria-label") || e.title || e.placeholder || e.innerText || e.id || "";
+                return `${e.tagName.toLowerCase()}: ${name.trim().slice(0, 80) || "(no name)"}`;
+            }""", list(self._point(args)))
+        except Exception:
+            return "unknown"
 
     def location(self) -> str:
         return self.page.url
@@ -96,11 +143,10 @@ class Browser:
             raise ValueError("Only http and https addresses are allowed")
         return url
 
-    @staticmethod
-    def _point(args, prefix=""):
+    def _point(self, args, prefix=""):
         # Gemini uses a 0-1000 grid whatever the screen size; scale to pixels.
-        return (int(args[prefix + "x"] / 1000 * WIDTH),
-                int(args[prefix + "y"] / 1000 * HEIGHT))
+        return (int(args[prefix + "x"] / 1000 * self._size[0]),
+                int(args[prefix + "y"] / 1000 * self._size[1]))
 
     def _run(self, name, a):
         mouse, keyboard = self.page.mouse, self.page.keyboard
@@ -109,7 +155,7 @@ class Browser:
                   "middle_click": {"button": "middle"}, "right_click": {"button": "right"}}
         if name in clicks:
             mouse.click(*self._point(a), **clicks[name])
-        elif name == "move":
+        elif name in ("move", "hover"):
             mouse.move(*self._point(a))
         elif name == "mouse_down":
             mouse.move(*self._point(a))
@@ -143,7 +189,7 @@ class Browser:
             self.page.goto(self._web_address(a["url"]), wait_until="domcontentloaded")
         elif name == "open_new_tab":
             url = self._web_address(a["url"])
-            self.page = self.page.context.new_page()
+            self.page = self._context.new_page()
             self.page.goto(url, wait_until="domcontentloaded")
         elif name == "go_back":
             self.page.go_back()

@@ -1,4 +1,5 @@
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -6,6 +7,7 @@ from agent import build_agent, run_task
 from browser import Browser
 from gemini import MODELS, Gemini, make_client
 from local_model import LocalModel
+from recorder import Recorder
 from voice import Transcriber, listen
 
 
@@ -27,7 +29,8 @@ def choose_brain():
     return Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
 
 
-def main():
+def main(record=False):
+    """record=True saves every step to logs/. It is for testing, so it is off by default."""
     load_dotenv()
     brain = choose_brain()
     print(f"Brain: {type(brain).__name__}")
@@ -35,7 +38,6 @@ def main():
     transcribe = Transcriber()
     print(f"Speech model: {transcribe.name}")
     screen = Browser()
-    agent = build_agent(brain, screen, confirm)
     try:
         while True:
             typed = input("\nPress Enter to speak, or type a task (q to quit): ").strip()
@@ -48,7 +50,12 @@ def main():
                     continue
                 if not typed and input("Run it? [Y/n] ").strip().lower() == "n":
                     continue
-                print(run_task(agent, screen, task))
+                recorder = Recorder(task) if record else None
+                answer = run_task(build_agent(brain, screen, confirm, recorder), screen, task)
+                print(answer)
+                if recorder:
+                    recorder.finish(answer)
+                    print(f"Steps recorded: {recorder.folder / 'report.html'}")
             except Exception as e:
                 if "safety violations" in str(e):
                     print("Gemini's safety filter blocked this step, so the task stopped. "
@@ -60,4 +67,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(record="--record" in sys.argv[1:])

@@ -29,6 +29,20 @@ GEMINI_API_KEY=your-key
 
 With Gemini, screenshots and your task are sent to Google. With the local model they stay on this computer.
 
+## Find out why it went wrong (testing only)
+
+Nothing is recorded in normal use. To record every step, with the screenshot, the model's answer
+and what the click really hit:
+
+```powershell
+uv run python main.py --record
+```
+
+Open `report.html` in the newest `logs/` folder. If the ring is on the wrong thing, the model chose
+badly. If the ring is right but "Landed on" is wrong, it is our code or the page changed.
+`uv run python compare.py` asks Qwen and Gemini about the same screenshots.
+Recordings include whatever was on screen, so don't share them carelessly.
+
 ## Safety
 
 The agent asks before actions that look sensitive, such as signing in or buying, and stops at

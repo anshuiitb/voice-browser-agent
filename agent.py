@@ -28,6 +28,7 @@ TOOLS = [
 
 class State(TypedDict, total=False):
     message: list[dict]          # what we send to Gemini next
+    seen: bytes                  # the screenshot the model is looking at
     interaction_id: str | None   # Gemini keeps the history; this points to it
     calls: list[Any]             # actions Gemini asked for
     answer: str
@@ -38,7 +39,7 @@ def image(png: bytes) -> dict:
     return {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"}
 
 
-def build_agent(brain, screen, confirm):
+def build_agent(brain, screen, confirm, recorder=None):
     """confirm(explanation) -> bool is asked before actions flagged as sensitive.
     brain is Gemini or LocalModel: anything with a matching ask()."""
 
@@ -72,15 +73,19 @@ def build_agent(brain, screen, confirm):
                 if not confirm(safety.get("explanation", call.name)):
                     return {"calls": [], "answer": "Stopped: you declined that action."}
                 outcome["safety_acknowledgement"] = True
+            landed_on = screen.what_is_at(args) if recorder else ""
             outcome.update(screen.execute(call.name, args))
+            if recorder:
+                recorder.step(state["seen"], call.name, args, landed_on, outcome)
+            seen = screen.screenshot()
             results.append({
                 "type": "function_result", "name": call.name, "call_id": call.id,
                 "result": [
                     {"type": "text", "text": json.dumps({"url": screen.location(), **outcome})},
-                    image(screen.screenshot()),
+                    image(seen),
                 ],
             })
-        return {"message": results}
+        return {"message": results, "seen": seen}
 
     def after_think(state: State):
         if not state["calls"]:
@@ -102,5 +107,6 @@ def build_agent(brain, screen, confirm):
 
 
 def run_task(agent, screen, task: str) -> str:
-    start = {"message": [{"type": "text", "text": task}, image(screen.screenshot())]}
+    seen = screen.screenshot()
+    start = {"seen": seen, "message": [{"type": "text", "text": task}, image(seen)]}
     return agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})["answer"]

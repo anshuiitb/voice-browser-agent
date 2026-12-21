@@ -1,4 +1,5 @@
 """Real LangGraph loop and real Edge, with a scripted stand-in for Gemini."""
+import contextlib
 import json
 from types import SimpleNamespace as NS
 from urllib.parse import quote
@@ -8,6 +9,7 @@ import pytest
 import agent as agent_module
 from agent import build_agent, run_task
 from browser import Browser
+from recorder import Recorder
 
 # The input covers the centre of the page, grid point (500, 500).
 PAGE = "data:text/html," + quote(
@@ -97,3 +99,40 @@ def test_human_check_is_spotted_on_the_page_itself(screen):
     assert "yourself" in run_task(build_agent(g, screen, lambda _: True), screen, "x")
     screen.page.set_content("<p>An article about ducks</p><p hidden>Select all squares</p>")
     assert not screen.human_check()
+
+
+def test_clicks_land_where_the_model_aimed(screen):
+    screen.page.set_content("<body style='margin:0;height:100vh'><script>window.got=[];"
+                            "addEventListener('mousedown',e=>got=[e.clientX,e.clientY],true)</script>")
+    screen.screenshot()
+    for x, y in [(10, 10), (500, 500), (990, 15), (15, 990), (990, 990)]:
+        screen.execute("click", {"x": x, "y": y})
+        got = screen.page.evaluate("got")
+        assert abs(got[0] - x * 1.44) <= 1 and abs(got[1] - y * 0.9) <= 1
+
+
+def test_carries_on_after_the_tab_or_window_is_closed(screen):
+    screen._start_url = PAGE
+    screen.page.close()
+    assert screen.screenshot() and not screen.page.is_closed()
+    screen._browser.close()
+    assert screen.screenshot() and screen._browser.is_connected()
+
+
+def test_recording_shows_aim_and_what_was_hit(screen, tmp_path):
+    recorder = Recorder("say <hello>", root=tmp_path)
+    g = FakeGemini([call("click", x=500, y=500, intent="Click the box")], [say("Done")])
+    recorder.finish(run_task(build_agent(g, screen, lambda _: False, recorder), screen, "x"))
+    step = json.loads((recorder.folder / "steps.jsonl").read_text())
+    assert step["landed_on"] == "input: box" and step["args"]["x"] == 500
+    assert (recorder.folder / "01_aim.png").exists()
+    assert "say &lt;hello&gt;" in (recorder.folder / "report.html").read_text()
+
+
+def test_reopens_a_crashed_page(screen):
+    crashed = screen.page
+    with crashed.expect_event("crash", timeout=10_000):
+        with contextlib.suppress(Exception):  # the page dies before it can answer
+            crashed.goto("chrome://crash", timeout=5000)
+    assert screen._crashed
+    assert screen.screenshot() and screen.page != crashed and not screen._crashed
