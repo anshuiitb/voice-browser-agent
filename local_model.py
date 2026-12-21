@@ -161,7 +161,7 @@ WANTS_WINDOW = re.compile(r"^(?!.*\btabs?\b).*\b(minimi[sz]e|maximi[sz]e|restore
 # A small model can miss its own "sensitive" rule, so these words also ask you first.
 RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order|send|post|publish|"
                    r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm|subscribe|unsubscribe|comment|reply|resign|transfer|deactivate|install|uninstall|shut ?down|restart|"
-                   r"sign ?out|log ?out|don.?t save|overwrite|(voice|video|start) call)\b", re.I)
+                   r"sign ?out|log ?out|don.?t save|overwrite|(voice|video|start) call|leave|discard)\b", re.I)
 
 
 class LocalModel:

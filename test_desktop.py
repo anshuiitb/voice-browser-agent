@@ -97,7 +97,15 @@ def test_closing_a_whole_window_always_asks(screen, monkeypatch):
     ("close the weather tab", False), ("close the music tab", True), ("close all tabs except weather", True)])
 def test_asks_if_the_tab_may_not_be_the_one_you_meant(screen, monkeypatch, task, asks):
     monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
-    assert bool(screen.needs_ok("close_tab", {"tab": "Weather today", "task": task})) is asks
+    monkeypatch.setattr(screen, "_tabs", lambda: [{"name": "Weather today", "x": 10}, {"name": "Cats", "x": 20}])
+    assert bool(screen.needs_ok("close_tab", {"tab": "Weather today", "task": task, "x": 10})) is asks
+
+
+def test_asks_which_when_two_tabs_fit(screen, monkeypatch):
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+    monkeypatch.setattr(screen, "_tabs", lambda: [{"name": "News", "x": 10}, {"name": "Sports news", "x": 20}])
+    why = screen.needs_ok("close_tab", {"tab": "Sports news", "task": "close the news tab", "x": 20})
+    assert "number 2 from the left" in why and "2 tabs fit" in why
 
 
 def test_stops_if_its_window_disappears(screen, monkeypatch):
@@ -117,3 +125,16 @@ def test_only_the_right_tab_is_closed(screen, monkeypatch):
     assert "isn't there" in screen.execute("close_tab", {"tab": "Music", "x": 10, "y": 1})["error"] and len(tabs) == 2
     assert screen.execute("close_tab", {"tab": "Weather", "x": 10, "y": 1})["closed_tab"] == "Weather"
     assert "only tab" in screen.execute("close_tab", {"tab": "Cats", "x": 20, "y": 1})["error"] and len(tabs) == 1
+
+
+def test_tabs_are_found_even_if_a_stale_page_covers_them(screen, monkeypatch):
+    def e(kind, name, box, offscreen=False):
+        return {"kind": kind, "name": name, "box": box, "offscreen": offscreen, "enabled": True, "password": False,
+                "toggle": 2, "selected": False, "expanded": 3, "value": ""}
+    monkeypatch.setattr(desktop, "program", lambda _: "msedge")
+    monkeypatch.setattr(desktop.user32, "GetWindowRect", staticmethod(lambda _, box: None), raising=False)
+    screen._size = 1000, 1000
+    found = screen._controls([e(50030, "Old page", (0, 0, 1000, 1000)), e(50030, "Page", (0, 100, 1000, 900)),
+                              e(50019, "Weather - Memory usage - 20 MB", (100, 10, 200, 30)), e(50000, "Play", (50, 500, 20, 20))])
+    tab = next(c for c in found if c["kind"] == "browser tab")
+    assert tab["name"] == "Weather" and tab["x"] == 114  # aimed at the left edge, away from its X

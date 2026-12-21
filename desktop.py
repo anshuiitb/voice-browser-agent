@@ -206,8 +206,15 @@ class Desktop:
         width, height = self._size
         found, seen = [], set()
         # A web page's own controls come first; the browser's toolbar and tabs are rarely what you mean.
-        page = next((e["box"] for e in elements if e["kind"] == DOCUMENT and e["box"]), None)
         from_page = 0
+        front = user32.GetForegroundWindow()
+        window = wintypes.RECT()
+        in_browser = bool(front) and program(front) in BROWSERS
+        if in_browser:
+            user32.GetWindowRect(ctypes.c_void_p(front), ctypes.byref(window))
+        # Hidden or closed tabs can leave a page box that covers the whole window, tab strip and all.
+        page = next((e["box"] for e in elements if e["kind"] == DOCUMENT and e["box"] and e["box"][2] > 0
+                     and not e["offscreen"] and (not in_browser or e["box"][1] > window.top + 40)), None)
 
         def place(e):
             """0: in the page, 1: a browser tab, 2: the rest of the window"""
@@ -217,7 +224,13 @@ class Desktop:
             if left <= e["box"][0] < left + w and top <= e["box"][1] < top + h:
                 return 0
             return 1 if e["kind"] == TAB else 2
-        for e in sorted(elements, key=place):
+
+        def where(e):
+            # Browser tabs sit in the window's top strip, even while the page itself isn't listed yet.
+            if in_browser and e["kind"] == TAB and e["box"] and e["box"][1] < (page[1] if page else window.top + 120):
+                return 1
+            return place(e)
+        for e in sorted(elements, key=where):
             name = re.sub(r"\s+", " ", str(e["name"] or "")).strip()[:70]
             if e["kind"] not in KINDS or not name or e["offscreen"] or not e["box"]:
                 continue
@@ -225,14 +238,15 @@ class Desktop:
             x, y = left + w / 2, top + h / 2
             if w < 5 or h < 5 or not (0 <= x < width and 0 <= y < height) or (name, int(x), int(y)) in seen:
                 continue
-            where, kind = place(e), KINDS[e["kind"]]
-            if where == 0:
+            spot, kind = where(e), KINDS[e["kind"]]
+            if spot == 0:
                 from_page += 1
                 if from_page > MAX_FROM_PAGE:
                     continue
-            if where == 1:
-                kind, name = BROWSER_TAB, tab_title(name)
-            elif where == 2 and page and name.lower() == "close tab":
+            if spot == 1:
+                # Narrow tabs show their X in the middle, so aim near the left edge, at the icon.
+                kind, name, x = BROWSER_TAB, tab_title(name), left + min(14, w / 3)
+            elif spot == 2 and page and name.lower() == "close tab":
                 continue  # these don't say which tab; close_tab does it properly
             seen.add((name, int(x), int(y)))
             found.append({"number": len(found) + 1, "kind": kind, "name": name, "state": self._state(e),
@@ -329,6 +343,13 @@ class Desktop:
             title = args.get("tab", "")
             if UNCLEAR.search(args.get("task", "")) or not any(w in title.lower() for w in words):
                 return f"Close the tab {title!r}"
+            # Two tabs fit what you said, such as two called "Weather": say which one, by position.
+            tabs = self._tabs()
+            fits = [t for t in tabs if any(w in t["name"].lower() for w in words)]
+            if len(fits) > 1:
+                place = next((i for i, t in enumerate(tabs, 1) if t["name"] == title and abs(t["x"] - args.get("x", -9)) <= 3), "?")
+                return (f"Close the tab {title!r}, number {place} from the left? "
+                        f"{len(fits)} tabs fit: {', '.join(repr(t['name']) for t in fits)}")
         keys = str(args.get("key", "")).lower().replace(" ", "")
         if name in ("type", "press_key", "hotkey") and (program(front) in POWERFUL if front else False):
             return f"Type or press keys in {where!r}, which can run commands"
@@ -392,8 +413,12 @@ class Desktop:
             if name not in ("open_app", "navigate", "open_new_tab", "wait", "take_screenshot") and front != self._looked_at:
                 raise ValueError("A different window came to the front, so nothing was done. Look again.")
             closing = self._closes_window(name, args)  # you were asked about this one
+            in_browser = bool(front) and program(front) in BROWSERS
+            tabs = len(self._tabs()) if in_browser and name != "close_tab" else 0
             extra = self._run(name, args) or {}
             time.sleep(0.7)  # let the app react
+            if tabs and not closing and user32.IsWindow(ctypes.c_void_p(front)) and len(self._tabs()) < tabs:
+                raise Stopped("A tab closed that I didn't mean to close, so I stopped. Ctrl+Shift+T brings it back.")
             gone = front and not (user32.IsWindow(ctypes.c_void_p(front)) and user32.IsWindowVisible(ctypes.c_void_p(front)))
             if gone and not closing and name not in ("open_app", "navigate", "open_new_tab"):
                 # Carrying on would act on whichever app is behind it.
