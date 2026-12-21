@@ -1,0 +1,85 @@
+"""Real LangGraph loop and real Edge, with a scripted stand-in for Gemini."""
+import json
+from types import SimpleNamespace as NS
+from urllib.parse import quote
+
+import pytest
+
+import agent as agent_module
+from agent import build_agent, run_task
+from browser import Browser
+
+# The input covers the centre of the page, grid point (500, 500).
+PAGE = "data:text/html," + quote(
+    "<body style='margin:0'><input id=box style='position:absolute;left:620px;top:400px;"
+    "width:200px;height:100px' onkeydown=\"if(event.key=='Enter')document.title=this.value\">")
+
+
+def call(name, **args):
+    return NS(type="function_call", id="c-" + name, name=name, arguments=args)
+
+
+def say(text):
+    return NS(type="model_output", content=[NS(type="text", text=text)])
+
+
+class FakeGemini:
+    def __init__(self, *turns):
+        self.turns, self.sent = list(turns), []
+
+    def ask(self, **kw):
+        self.sent.append(kw)
+        steps = self.turns.pop(0) if len(self.turns) > 1 else self.turns[0]
+        return NS(id=f"i{len(self.sent)}", steps=steps)
+
+
+@pytest.fixture
+def screen():
+    b = Browser(headless=True, start_url=PAGE)
+    yield b
+    b.close()
+
+
+def test_clicks_types_and_finishes(screen):
+    g = FakeGemini([call("click", x=500, y=500), call("type", text="hello", press_enter=True)],
+                   [say("Done")])
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "say hello") == "Done"
+    assert screen.page.title() == "hello"
+    assert "previous_interaction_id" not in g.sent[0]
+    assert g.sent[1]["previous_interaction_id"] == "i1"
+    assert [r["call_id"] for r in g.sent[1]["input"]] == ["c-click", "c-type"]
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_sensitive_action_needs_approval(screen, allowed):
+    risky = call("click", x=500, y=500, safety_decision={"decision": "require_confirmation", "explanation": "Buy"})
+    g = FakeGemini([risky], [say("Done")])
+    answer = run_task(build_agent(g, screen, lambda _: allowed), screen, "buy")
+    focused = screen.page.evaluate("document.activeElement.id")
+    if allowed:
+        assert answer == "Done" and focused == "box"
+        assert json.loads(g.sent[1]["input"][0]["result"][0]["text"])["safety_acknowledgement"] is True
+    else:
+        assert "declined" in answer and focused != "box" and len(g.sent) == 1
+
+
+def test_errors_go_back_to_gemini(screen):
+    g = FakeGemini([call("navigate", url="file:///C:/Windows/win.ini")], [say("ok")])
+    run_task(build_agent(g, screen, lambda _: True), screen, "x")
+    assert "error" in json.loads(g.sent[1]["input"][0]["result"][0]["text"])
+
+
+def test_stops_at_step_limit(screen, monkeypatch):
+    monkeypatch.setattr(agent_module, "MAX_STEPS", 3)
+    g = FakeGemini([call("take_screenshot")])
+    assert "Stopped after 3" in run_task(build_agent(g, screen, lambda _: True), screen, "x")
+
+
+def test_new_tab_opens_switches_and_recovers_when_closed(screen):
+    screen.page.context.route("https://example.test/", lambda r: r.fulfill(body="hi", content_type="text/html"))
+    first = screen.page
+    g = FakeGemini([call("open_new_tab", url="example.test")], [say("Opened")])
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "x") == "Opened"
+    assert screen.location() == "https://example.test/" and len(first.context.pages) == 2
+    screen.page.close()
+    assert screen.page == first

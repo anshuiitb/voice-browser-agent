@@ -1,0 +1,98 @@
+"""The 'brain loop', as a LangGraph graph:
+
+    START -> think -> act -> think -> ... -> END
+
+think: send Gemini the task or the latest results, get back actions or an answer
+act:   run those actions, take a new screenshot
+"""
+import base64
+import json
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+MAX_STEPS = 30
+TOOLS = [
+    {"type": "computer_use", "environment": "browser", "enable_prompt_injection_detection": True},
+    # Our own extra action: Gemini's built-in browser actions can't open a tab.
+    {"type": "function", "name": "open_new_tab",
+     "description": "Open a new browser tab at a web address and switch to it.",
+     "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+]
+
+
+class State(TypedDict, total=False):
+    message: list[dict]          # what we send to Gemini next
+    interaction_id: str | None   # Gemini keeps the history; this points to it
+    calls: list[Any]             # actions Gemini asked for
+    answer: str
+    steps: int
+
+
+def image(png: bytes) -> dict:
+    return {"type": "image", "data": base64.b64encode(png).decode(), "mime_type": "image/png"}
+
+
+def build_agent(gemini, screen, confirm):
+    """confirm(explanation) -> bool is asked before actions Gemini flags as sensitive."""
+
+    def think(state: State) -> State:
+        extra = {}
+        if state.get("interaction_id"):
+            extra["previous_interaction_id"] = state["interaction_id"]
+        reply = gemini.ask(input=state["message"], tools=TOOLS, **extra)
+        text = " ".join(
+            block.text
+            for step in reply.steps if step.type == "model_output"
+            for block in (step.content or []) if block.type == "text"
+        )
+        return {
+            "interaction_id": reply.id,
+            "calls": [s for s in reply.steps if s.type == "function_call"],
+            "answer": text,
+            "steps": state.get("steps", 0) + 1,
+        }
+
+    def act(state: State) -> State:
+        results = []
+        for call in state["calls"]:
+            args = dict(call.arguments or {})
+            print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
+            outcome = {}
+            safety = args.get("safety_decision")
+            if safety:
+                if not confirm(safety.get("explanation", call.name)):
+                    return {"calls": [], "answer": "Stopped: you declined that action."}
+                outcome["safety_acknowledgement"] = True
+            outcome.update(screen.execute(call.name, args))
+            results.append({
+                "type": "function_result", "name": call.name, "call_id": call.id,
+                "result": [
+                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome})},
+                    image(screen.screenshot()),
+                ],
+            })
+        return {"message": results}
+
+    def after_think(state: State):
+        if not state["calls"]:
+            return END
+        return "act" if state["steps"] < MAX_STEPS else "give_up"
+
+    def give_up(state: State) -> State:
+        return {"answer": f"Stopped after {MAX_STEPS} steps without finishing."}
+
+    graph = StateGraph(State)
+    graph.add_node("think", think)
+    graph.add_node("act", act)
+    graph.add_node("give_up", give_up)
+    graph.add_edge(START, "think")
+    graph.add_conditional_edges("think", after_think, ["act", "give_up", END])
+    graph.add_conditional_edges("act", lambda s: "think" if s["calls"] else END, ["think", END])
+    graph.add_edge("give_up", END)
+    return graph.compile()
+
+
+def run_task(agent, screen, task: str) -> str:
+    start = {"message": [{"type": "text", "text": task}, image(screen.screenshot())]}
+    return agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})["answer"]
