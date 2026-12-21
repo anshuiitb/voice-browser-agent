@@ -142,6 +142,63 @@ def state_now(name):
     return next((now for pattern, now in STATE_NOW if pattern.search(name)), "")
 
 
+# What pressing a toggle button does, and what it is about. Used to catch a press that would undo
+# what the user wants (it is already done) or that has nothing to do with the task.
+PLAYBACK = "play playing pause paused stop resume video videos music song songs track playback watch"
+SOUND = "sound audio volume mute muted unmute mic microphone quiet silent loud"
+SCREEN_WORDS = "full screen fullscreen"
+EFFECT = [(re.compile(rf"^({words})\b", re.I), turns, about) for words, turns, about in [
+    ("pause", "off", PLAYBACK), ("play|resume", "on", PLAYBACK),
+    ("unmute|turn on (sound|microphone|mic)", "on", SOUND), ("mute|turn off (sound|microphone|mic)", "off", SOUND),
+    ("exit full ?screen", "off", SCREEN_WORDS), ("(enter )?full ?screen", "on", SCREEN_WORDS),
+    ("disable|turn off|disconnect|unfollow|unsubscribe|stop|lower", "off", ""),
+    ("enable|turn on|connect|start|raise", "on", ""),
+]]
+# What the user wants switched, from the task's own words. "Click on X" is not a wish for "on".
+WANTS_ON = re.compile(r"\b((turn(ed|s)?|switch(ed|es)?|is|are|be|keep|get|put|set)\b(\s+[\w']+){0,4}?\s+on|"
+                      r"start|enable|unmute|connect(ed)?|raise|play|resume|(?<!exit )full ?screen)\b", re.I)
+WANTS_OFF = re.compile(r"\b((turn(ed|s)?|switch(ed|es)?|is|are|be|keep|get|put|set)\b(\s+[\w']+){0,4}?\s+off|"
+                       r"stop|disable|mute|disconnect(ed)?|lower|pause|exit full ?screen)\b", re.I)
+FILLER = {"the", "a", "an", "my", "your", "this", "that", "it", "on", "off", "to", "of", "and", "please",
+          "turn", "switch", "make", "sure", "is", "are", "be", "go", "can", "you", "now", "just", "in"}
+
+
+def effect_of(name):
+    """("on" or "off", the words it is about), or None for buttons that don't switch something."""
+    for pattern, turns, about in EFFECT:
+        if pattern.search(name):
+            rest = pattern.sub("", name, count=1)
+            return turns, set(re.findall(r"\w{2,}", f"{name} {about} {rest}".lower()))
+    return None
+
+
+def wanted(task):
+    on, off = bool(WANTS_ON.search(task)), bool(WANTS_OFF.search(task))
+    return "on" if on and not off else "off" if off and not on else ""
+
+
+def off_task(action, controls, task) -> tuple[str, str]:
+    """Catches pressing a switch-like button that undoes the task or is about something else.
+    Returns (what to tell the model, what to tell the user if it insists), or ("", "") if it's fine."""
+    if action["action"] != "click":
+        return "", ""
+    target = next(c for c in controls if c["number"] == action["control"])
+    effect = effect_of(target["name"]) if target["kind"] == "button" and not target["state"] else None
+    if not effect:
+        return "", ""
+    turns, about = effect
+    if not about & (set(re.findall(r"\w{2,}", task.lower())) - FILLER):
+        return (f'I wanted to: {action["intent"]} -> NOT DONE: "{target["name"]}" has nothing to do with the task. '
+                "If what the task needs isn't in the list, use done and say you can't see it",
+                f'I can\'t see anything here for that, so I didn\'t press "{target["name"]}".')
+    if wanted(task) and wanted(task) != turns:
+        return (f'I wanted to: {action["intent"]} -> NOT DONE: pressing "{target["name"]}" would turn it {turns.upper()}, '
+                f'but the user wants it {wanted(task).upper()}. The button shows {state_now(target["name"])}, '
+                "so the task is already finished. Use done",
+                f'That looks already done: the "{target["name"]}" button means {state_now(target["name"]).lower()}.')
+    return "", ""
+
+
 def describe(control):
     known = [control["state"]] if control["state"] else []
     if control["kind"] == "button" and not control["state"] and state_now(control["name"]):
@@ -210,6 +267,12 @@ class LocalModel:
             wrong = self._not_what_it_said(action, controls)
             if wrong:
                 action = {**action, "action": "wait", "intent": "Look again, as what I wanted isn't in the list"}
+        why, tell_user = off_task(action, controls, self.task)
+        if why:  # same again: one more chance, and if it still insists, press nothing
+            self.history.append(why)
+            action = ask()
+            if self._not_what_it_said(action, controls) or off_task(action, controls, self.task)[0]:
+                action = {**action, "action": "done", "text": tell_user}
         print(f"  [answered in {time.time() - started:.0f}s]")
         reply = self._as_reply(action, controls)
         reply.timing = self.timing

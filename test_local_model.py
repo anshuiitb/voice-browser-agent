@@ -13,7 +13,7 @@ CONTROLS = [{"number": 1, "kind": "button", "name": "Pause", "state": "", "x": 3
             {"number": 2, "kind": "button", "name": "Place order", "state": "", "x": 500, "y": 600},
             {"number": 3, "kind": "switch", "name": "Dark mode", "state": "ON", "x": 800, "y": 200}]
 SCREEN = {"url": "https://a.test", "controls": CONTROLS, "something_is_moving": True}
-START = [{"type": "text", "text": "open youtube"}, {"type": "image", "data": "PNG1"},
+START = [{"type": "text", "text": "pause the video"}, {"type": "image", "data": "PNG1"},
          {"type": "text", "text": json.dumps(SCREEN)}]
 
 
@@ -202,3 +202,41 @@ def test_clicking_a_tab_to_close_it_really_closes_it(intent, does):
     now = {"type": "text", "text": json.dumps({**SCREEN, "controls": [*CONTROLS, tab]})}
     m, _ = model({"action": "click", "control": 4, "intent": intent})
     assert m.ask(input=[*START[:2], now]).steps[0].name == does
+
+
+CAMERA = {"number": 5, "kind": "button", "name": "Start camera", "state": "", "x": 400, "y": 900}
+
+
+def task(text, *controls):
+    return [{"type": "text", "text": text}, {"type": "image", "data": "PNG1"},
+            {"type": "text", "text": json.dumps({**SCREEN, "controls": [*CONTROLS, *controls]})}]
+
+
+@pytest.mark.parametrize("words, button, wrong", [
+    ("Turn my camera off", "Start camera", "would turn it ON, but the user wants it OFF"),  # already off
+    ("Play the video", "Pause", "would turn it OFF, but the user wants it ON"),  # already playing
+    ("Skip the ad", "Pause", "has nothing to do with the task"),  # no ad on screen
+    ("Raise my hand", "Start camera", "has nothing to do with the task"),
+])
+def test_does_not_press_a_switch_that_undoes_the_task_or_is_off_topic(words, button, wrong):
+    number = 5 if button == "Start camera" else 1
+    press = {"action": "click", "control": number}
+    m, sent = model(press, {"action": "done", "text": "Already done"})
+    assert m.ask(input=task(words, CAMERA)).steps[0].content[0].text == "Already done"
+    assert wrong in sent[1]["messages"][1]["content"]
+    m, _ = model(press, press)  # if it insists, nothing is pressed and the user is told why
+    text = m.ask(input=task(words, CAMERA)).steps[0].content[0].text
+    assert button in text and ("already done" in text or "can't see" in text)
+
+
+@pytest.mark.parametrize("words, number", [
+    ("Turn my camera on", 5), ("Stop the video", 1), ("Pause the video", 1), ("Mute the video", 6),
+    ("Turn the sound on", 7), ("Click on pause", 1), ("Turn on offline copy", 8),  # opening a section is fine
+    ("Pause the video and turn on my camera", 5),
+])
+def test_switches_that_fit_the_task_are_pressed(words, number):
+    extra = [CAMERA, {"number": 6, "kind": "button", "name": "Mute (m)", "state": "", "x": 1, "y": 1},
+             {"number": 7, "kind": "button", "name": "Unmute", "state": "", "x": 1, "y": 1},
+             {"number": 8, "kind": "button", "name": "Show advanced options", "state": "", "x": 1, "y": 1}]
+    m, sent = model({"action": "click", "control": number})
+    assert m.ask(input=task(words, *extra)).steps[0].name == "click" and len(sent) == 1
