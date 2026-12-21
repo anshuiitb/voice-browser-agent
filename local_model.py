@@ -33,6 +33,7 @@ Examples:
 
 Details for each action:
 click: "control" (number from the list). click_at and hover: "x", "y". open_new_tab and navigate: "url".
+open_app: "name" of an app installed on this computer.
 type: "text", "press_enter". press_key: "key". scroll: "direction". done: "text" (reply to the user).
 go_back and wait need nothing more.
 
@@ -50,6 +51,10 @@ Rules:
   If it still isn't there, use done and say you can't see it.
 - Typing only works after clicking the text box. It replaces what the box contains.
 - To open a well-known site, use navigate with its address. Do not search for it.
+- YouTube, Gmail, chess.com and other websites open in this browser with navigate, not open_app.
+- Use open_app only when the user asks to open an app on the computer, such as Notepad or Spotify.
+  It only opens the app. You can't see or press anything inside it, so once it is open, use done.
+  If the user wants something done inside an app, say you can only open it.
 - To search the web, use navigate with https://duckduckgo.com/?q=your+words
 - If a page asks to prove you are human (a CAPTCHA), use done and say the user must do it.
 - Check the current address and screenshot. If they show the task is complete, use done.
@@ -68,6 +73,7 @@ ADDRESS = {"type": "string", "pattern": "^https?://[A-Za-z0-9./?=&_%#:+~-]+$", "
 ACTIONS = {
     "open_new_tab": {"url": ADDRESS},
     "navigate": {"url": ADDRESS},
+    "open_app": {"name": {"type": "string", "minLength": 1, "maxLength": 60}},
     "click": {"control": GRID},
     "click_at": {"x": GRID, "y": GRID},
     "hover": {"x": GRID, "y": GRID},
@@ -131,7 +137,7 @@ WANTS_HELP = re.compile(r"\b(help|support|learn|troubleshoot|why|info)", re.I)
 
 # A small model can miss its own "sensitive" rule, so these words also ask you first.
 RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order|send|post|publish|"
-                   r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm)\b", re.I)
+                   r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm|subscribe|unsubscribe|comment|reply|resign|transfer|deactivate)\b", re.I)
 
 
 class LocalModel:
@@ -191,6 +197,8 @@ class LocalModel:
         if "error" in result:
             return f" -> FAILED: {result['error']}"
         text = " -> done"
+        if "opened_app" in result:
+            return f"{text}, the app {result['opened_app']} is open (window: {result['its_window']})"
         if "hit" in result:
             text += f", pressed {result['hit']}"
         if "now_there" in result:

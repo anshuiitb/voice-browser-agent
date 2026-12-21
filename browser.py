@@ -4,12 +4,18 @@ To go desktop-wide later, write a class with the same three methods
 (screenshot, location, execute) using PyAutoGUI. agent.py's graph stays as is.
 """
 import io
+import os
 import re
 import struct
+import subprocess
+import winreg
+from pathlib import Path
 from urllib.parse import urlparse
 
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
+
+from apps import open_app
 
 WIDTH, HEIGHT = 1440, 900  # only for hidden test windows
 KEYS = {
@@ -88,6 +94,40 @@ PROBLEM_JS = """() => {
 }"""
 
 
+# The agent's own browser profile. It keeps logins, so it lives outside the project folder and Git.
+# Edge and Chrome don't let programs control your everyday profile, so this one is separate.
+PROFILES = Path.home() / ".voice-browser-agent"
+BROWSERS = {"edge": "msedge", "chrome": "chrome"}
+
+
+def chosen_browser() -> str:
+    """BROWSER=edge (default) or BROWSER=chrome, set in .env."""
+    name = os.getenv("BROWSER", "edge").strip().lower()
+    if name not in BROWSERS:
+        raise SystemExit("BROWSER in .env must be edge or chrome")
+    return name
+
+
+def profile_folder() -> Path:
+    return PROFILES / chosen_browser()
+
+
+def open_login_window(*addresses):
+    """Open the agent's profile as an ordinary window, with no agent in it, so you can sign in."""
+    program = BROWSERS[chosen_browser()] + ".exe"
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            path = winreg.QueryValue(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{program}")
+            break
+        except OSError:
+            continue
+    else:
+        raise SystemExit(f"{chosen_browser()} isn't installed.")
+    profile_folder().mkdir(parents=True, exist_ok=True)
+    subprocess.Popen([path.strip('"'), f"--user-data-dir={profile_folder()}", "--no-first-run",
+                      "--no-default-browser-check", "--disable-sync", *addresses])
+
+
 def difference(png_a: bytes, png_b: bytes) -> float:
     """How much of the picture differs, from 0 to 1."""
     a, b = (Image.open(io.BytesIO(p)).convert("L").resize((160, 100)) for p in (png_a, png_b))
@@ -96,8 +136,9 @@ def difference(png_a: bytes, png_b: bytes) -> float:
 
 
 class Browser:
-    def __init__(self, headless=False, start_url="https://duckduckgo.com"):
-        self._headless, self._start_url = headless, start_url
+    def __init__(self, headless=False, start_url="https://duckduckgo.com", profile=None):
+        """profile is a folder that keeps logins. Without one, everything is forgotten on closing."""
+        self._headless, self._start_url, self._profile = headless, start_url, profile
         self._pw = sync_playwright().start()
         try:
             self._open()
@@ -106,15 +147,26 @@ class Browser:
             raise
 
     def _open(self):
-        # channel="msedge" uses the Edge already installed on Windows.
-        self._browser = self._pw.chromium.launch(
-            channel="msedge", headless=self._headless, args=["--start-maximized"])
+        # channel uses the Edge or Chrome already installed on Windows.
+        launch = {"channel": BROWSERS[chosen_browser()], "headless": self._headless, "args": ["--start-maximized"]}
         # A visible page follows its window, so maximise and full screen really work.
-        self._context = self._browser.new_context(
-            **({"viewport": {"width": WIDTH, "height": HEIGHT}} if self._headless else {"no_viewport": True}))
+        size = {"viewport": {"width": WIDTH, "height": HEIGHT}} if self._headless else {"no_viewport": True}
+        if self._profile:
+            try:
+                self._context = self._pw.chromium.launch_persistent_context(str(self._profile), **launch, **size)
+            except Exception as e:
+                raise RuntimeError("Couldn't open the agent's browser. If its sign-in window or another copy of "
+                                   f"the agent is still open, close it and try again. ({str(e).splitlines()[0]})") from None
+            self._browser = self._context.browser
+        else:
+            self._browser = self._pw.chromium.launch(**launch)
+            self._context = self._browser.new_context(**size)
         # Links that open a new tab become the page the agent sees.
         self._context.on("page", self._switch_to)
-        self.page = self._context.new_page()
+        if self._context.pages:  # a saved profile starts with a tab
+            self._switch_to(self._context.pages[0])
+        else:
+            self._context.new_page()  # becomes self.page
         self.page.goto(self._start_url)
 
     def _switch_to(self, page):
@@ -144,11 +196,15 @@ class Browser:
             return
         print("  [the browser tab was closed, so I'm opening a new one]")
         if self._browser.is_connected():
-            self._browser.close()
+            self._shut()
         self._open()
 
-    def close(self):
+    def _shut(self):
+        self._context.close()  # first, so a saved profile is written properly
         self._browser.close()
+
+    def close(self):
+        self._shut()
         self._pw.stop()
 
     def screenshot(self) -> bytes:
@@ -209,6 +265,8 @@ class Browser:
     def execute(self, name: str, args: dict) -> dict:
         """Run one action. Errors are returned so Gemini can try another way."""
         try:
+            if name == "open_app":
+                return {"status": "ok", **open_app(args["name"])}
             self._run(name, args)
             self.page.wait_for_timeout(700)  # let the page react
             return {"status": "ok"}

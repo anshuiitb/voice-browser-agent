@@ -5,6 +5,7 @@ Speak a task and an AI model carries it out in a browser.
 - `voice.py`: live speech-to-text on this computer (Whisper)
 - `agent.py`: the LangGraph loop: look at the screen, act, repeat
 - `browser.py`: clicks, typing and tabs, using Playwright and Edge
+- `apps.py`: opens apps from the Start menu by name
 - `local_model.py`: the default brain, Qwen3.5 4B running in Ollama on this computer
 - `gemini.py`: the backup brain, Gemini
 
@@ -17,6 +18,25 @@ Download the model once, then start:
 ollama pull qwen3.5:4b
 uv run python main.py
 ```
+
+## Stay signed in
+
+The agent has its own browser profile. Sign in once, by hand, in a normal window it can't see:
+
+```powershell
+uv run python main.py --login
+```
+
+That opens YouTube and chess.com. Add other addresses after `--login` if you like. Close the window when
+you're done. Logins are kept in `.voice-browser-agent` in your user folder, not in this project; delete that
+folder to sign out of everything. Put `BROWSER=chrome` in `.env` to use Chrome instead of Edge.
+
+The agent can act as you on these sites, so only sign in where you're happy with that.
+
+## Open apps
+
+Say "open Spotify" or any other app in your Start menu. It only opens the app; it can't use what's inside yet.
+It asks first if you didn't name the app, and never opens uninstallers or scripts.
 
 ## Switch to Gemini
 
@@ -45,7 +65,7 @@ Recordings include whatever was on screen, so don't share them carelessly.
 
 ## Check a change helped (testing only)
 
-`uv run python scorecard.py` runs 22 fixed tasks on the small pages in `test_pages/` and marks each one
+`uv run python scorecard.py` runs 25 fixed tasks on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 
 ## Measure speed (testing only)

@@ -109,7 +109,7 @@ def test_recording_is_off_unless_asked_for(monkeypatch, tmp_path, record):
     monkeypatch.setenv("BRAIN", "local")
     monkeypatch.setattr(main, "load_dotenv", lambda: None)
     monkeypatch.setattr(main, "Transcriber", lambda: NS(name="stub"))
-    monkeypatch.setattr(main, "Browser", lambda: NS(close=lambda: None, screenshot=lambda: b""))
+    monkeypatch.setattr(main, "Browser", lambda **_: NS(close=lambda: None, screenshot=lambda: b""))
     monkeypatch.setattr(main, "run_task", lambda *_: "ok")
     typed = iter(["hello", "q"])
     monkeypatch.setattr("builtins.input", lambda *_: next(typed))

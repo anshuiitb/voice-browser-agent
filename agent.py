@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any, TypedDict
 
+from apps import asked_for
 from browser import difference
 from timing import span
 from langgraph.graph import END, START, StateGraph
@@ -27,10 +28,15 @@ TOOLS = [
     {"type": "function", "name": "open_new_tab",
      "description": "Open a new browser tab at a web address and switch to it.",
      "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+    {"type": "function", "name": "open_app",
+     "description": "Open an app installed on this Windows computer, by name. It only opens it: "
+                    "you can't see or control what is inside. For websites, use the browser instead.",
+     "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
 ]
 
 
 class State(TypedDict, total=False):
+    task: str                    # what the user asked for
     message: list[dict]          # what we send to Gemini next
     view: dict                   # what the model is looking at: picture, controls, movement
     interaction_id: str | None   # Gemini keeps the history; this points to it
@@ -88,7 +94,7 @@ def build_agent(brain, screen, confirm, recorder=None):
         results, view, tried = [], state["view"], dict(state.get("tried", {}))
         for call in state["calls"]:
             args = dict(call.arguments or {})
-            print(f"  -> {call.name}: {args.get('intent') or args.get('url', '')}")
+            print(f"  -> {call.name}: {args.get('intent') or args.get('url') or args.get('name', '')}")
             with span("human_check"):
                 blocked = screen.human_check()
             if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
@@ -103,6 +109,8 @@ def build_agent(brain, screen, confirm, recorder=None):
                 return {"calls": [], "answer": f"I kept trying the same thing and it isn't working, so I stopped.{says}"}
             outcome = {}
             safety = args.get("safety_decision")
+            if call.name == "open_app" and not asked_for(args.get("name", ""), state["task"]):
+                safety = safety or {"explanation": f"Open the app {args.get('name')!r}, which you didn't mention"}
             if safety:
                 question = safety.get("explanation", call.name)
                 with span("waiting_for_you"):
@@ -158,7 +166,7 @@ def run_task(agent, screen, task: str) -> str:
     with span("task") as numbers:
         with span("look"):
             view = screen.observe()
-        start = {"view": view, "message": [
+        start = {"task": task, "view": view, "message": [
             {"type": "text", "text": task}, image(view["png"]),
             {"type": "text", "text": json.dumps({"url": screen.location(), **about(view)})}]}
         end = agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})

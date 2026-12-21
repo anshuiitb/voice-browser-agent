@@ -4,7 +4,7 @@ import sys
 from dotenv import load_dotenv
 
 from agent import build_agent, run_task
-from browser import Browser
+from browser import Browser, open_login_window, profile_folder
 from gemini import MODELS, Gemini, make_client
 from local_model import LocalModel
 from recorder import Recorder
@@ -30,6 +30,14 @@ def choose_brain():
     return Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
 
 
+def login(sites):
+    """Sign in once by hand. The agent isn't running, so it never sees your passwords."""
+    load_dotenv()
+    open_login_window(*(sites or ["https://www.youtube.com", "https://www.chess.com/login"]))
+    print("Sign in to the sites you want the agent to use, then close that browser window.")
+    print("Your logins stay on this computer. To start: uv run python main.py")
+
+
 def main(record=False, timed=False):
     """For testing, so both are off by default: record saves every step, timed saves only timings."""
     load_dotenv()
@@ -42,7 +50,7 @@ def main(record=False, timed=False):
     print("Loading the speech model...")
     transcribe = Transcriber()
     print(f"Speech model: {transcribe.name}")
-    screen = Browser()
+    screen = Browser(profile=profile_folder())
     try:
         while True:
             typed = input("\nPress Enter to speak, or type a task (q to quit): ").strip()
@@ -73,4 +81,7 @@ def main(record=False, timed=False):
 
 
 if __name__ == "__main__":
-    main(record="--record" in sys.argv[1:], timed="--time" in sys.argv[1:])
+    if "--login" in sys.argv[1:]:
+        login([a for a in sys.argv[1:] if not a.startswith("--")])
+    else:
+        main(record="--record" in sys.argv[1:], timed="--time" in sys.argv[1:])
