@@ -215,10 +215,8 @@ def task(text, *controls):
 @pytest.mark.parametrize("words, button, wrong", [
     ("Turn my camera off", "Start camera", "would turn it ON, but the user wants it OFF"),  # already off
     ("Play the video", "Pause", "would turn it OFF, but the user wants it ON"),  # already playing
-    ("Skip the ad", "Pause", "has nothing to do with the task"),  # no ad on screen
-    ("Raise my hand", "Start camera", "has nothing to do with the task"),
 ])
-def test_does_not_press_a_switch_that_undoes_the_task_or_is_off_topic(words, button, wrong):
+def test_does_not_press_a_switch_that_undoes_the_task(words, button, wrong):
     number = 5 if button == "Start camera" else 1
     press = {"action": "click", "control": number}
     m, sent = model(press, {"action": "done", "text": "Already done"})
@@ -226,7 +224,28 @@ def test_does_not_press_a_switch_that_undoes_the_task_or_is_off_topic(words, but
     assert wrong in sent[1]["messages"][1]["content"]
     m, _ = model(press, press)  # if it insists, nothing is pressed and the user is told why
     text = m.ask(input=task(words, CAMERA)).steps[0].content[0].text
-    assert button in text and ("already done" in text or "can't see" in text)
+    assert button in text and "already done" in text
+
+
+@pytest.mark.parametrize("words, button", [("start a chess game against the computer", "Play"),
+                                           ("I can't hear anything", "Unmute"), ("Continue where I left off", "Resume")])
+def test_unrelated_looking_switch_gets_a_second_look_but_is_not_refused(words, button):
+    extra = {"number": 9, "kind": "button", "name": button, "state": "", "x": 77, "y": 1}
+    press = {"action": "click", "control": 9}
+    m, sent = model(press, press)
+    assert m.ask(input=task(words, extra)).steps[0].arguments["x"] == 77
+    assert "really a step towards the task?" in sent[1]["messages"][1]["content"]
+    m, _ = model(press, {"action": "done", "text": "I can't see an ad"})
+    assert m.ask(input=task(words, extra)).steps[0].type == "model_output"
+
+
+@pytest.mark.parametrize("words, intent, does", [
+    ("Open Gmail in a new tab", "Open Gmail in a new tab", "open_new_tab"),
+    ("Open another tab and open chess.com", "Go to chess.com in the new tab", "open_new_tab"),
+    ("Open Gmail", "Open Gmail in a new tab", "navigate"), ("Open Gmail in a new tab", "Go to Gmail", "navigate")])
+def test_new_tab_keeps_the_page_you_are_on(words, intent, does):
+    m, _ = model({"action": "navigate", "url": "https://gmail.com", "intent": intent})
+    assert m.ask(input=task(words)).steps[0].name == does
 
 
 @pytest.mark.parametrize("words, number", [
@@ -240,3 +259,9 @@ def test_switches_that_fit_the_task_are_pressed(words, number):
              {"number": 8, "kind": "button", "name": "Show advanced options", "state": "", "x": 1, "y": 1}]
     m, sent = model({"action": "click", "control": number})
     assert m.ask(input=task(words, *extra)).steps[0].name == "click" and len(sent) == 1
+
+
+def test_never_pauses_for_a_task_that_is_not_about_playback():
+    press = {"action": "click", "control": 1}
+    m, _ = model(press, press)
+    assert "I can't see anything here for that" in m.ask(input=task("Skip the ad")).steps[0].content[0].text

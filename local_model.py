@@ -21,7 +21,7 @@ You get a screenshot and a numbered list of the controls on it, with their real 
 
 Fill in the fields in this order:
 - "now": what the list and screenshot say about the task at this moment, and what your last action changed.
-- "finished": true if the result the user wants is already there, whoever caused it. Then use done.
+- "finished": true if every part of the task is already there, whoever caused it, or it can't be done here. Then use done.
 - "intent": what you will do and why. Then the action and its details.
 
 Examples:
@@ -29,12 +29,15 @@ Examples:
 {"now": "The task is to turn on Wi-Fi. The Wi-Fi switch is OFF.", "finished": false, "intent": "Turn on Wi-Fi", "action": "click", "control": 7, "sensitive": false}
 {"now": "The task is to stop the timer. Control 3 says it is RUNNING now.", "finished": false, "intent": "Stop the timer", "action": "click", "control": 3, "sensitive": false}
 {"now": "The task is to stop the timer. I pressed Stop and control 3 now says it is STOPPED now.", "finished": true, "intent": "The timer has stopped", "action": "done", "text": "The timer is stopped.", "sensitive": false}
+{"now": "The task is to dim the lights and lock the door. The lights are dimmed. The door is not locked yet.", "finished": false, "intent": "Lock the door", "action": "click", "control": 4, "sensitive": false}
+{"now": "The task is to open the returns policy. Nothing in the list is about returns, and the page goes on below.", "finished": false, "intent": "Look further down the page", "action": "scroll", "direction": "down", "sensitive": false}
 {"now": "The task is to close the survey. No survey is in the list or the screenshot.", "finished": true, "intent": "There is nothing to close", "action": "done", "text": "I can't see a survey here.", "sensitive": false}
 
 Details for each action:
 click: "control" (number from the list). click_at and hover: "x", "y". open_new_tab and navigate: "url".
+  open_new_tab keeps the current page and is for when the user says new tab or another tab. navigate replaces the current page.
 open_app: "name" of an app installed on this computer.
-type: "text", "press_enter". press_key: "key". scroll: "direction". done: "text" (reply to the user).
+type: "text", "press_enter". press_key: "key", such as "Escape", "space" or "ctrl+c". scroll: "direction". done: "text" (reply to the user).
 go_back and wait need nothing more.
 
 Reading the state:
@@ -46,9 +49,9 @@ Reading the state:
 Rules:
 - Prefer click with a control number. Use click_at only for things missing from the list.
   x and y are the centre of the target, from 0 to 1000 across and 0 to 1000 down.
-- Only click something that is in the list or visible. Never click something else instead.
-  If what the user wants isn't there, look for it: hover over a video, scroll, or open a closed section.
-  If it still isn't there, use done and say you can't see it.
+- Every click must be a step towards the task. Never click something else instead, or just to see what it does.
+- If what the user wants isn't in the list, look for it once: hover over a video, scroll down, or open a closed section.
+  If it still isn't there, or this site is for something else entirely, use done and say you can't see it.
 - Typing only works after clicking the text box. It replaces what the box contains.
 - To open a well-known site, use navigate with its address. Do not search for it.
 <<APPS>>
@@ -179,7 +182,8 @@ def wanted(task):
 
 def off_task(action, controls, task) -> tuple[str, str]:
     """Catches pressing a switch-like button that undoes the task or is about something else.
-    Returns (what to tell the model, what to tell the user if it insists), or ("", "") if it's fine."""
+    Returns (what to tell the model, what to tell the user if it insists), or ("", "") if it's fine.
+    Nothing to tell the user means it may insist: "Play" fits "start a chess game", but shares no words with it."""
     if action["action"] != "click":
         return "", ""
     target = next(c for c in controls if c["number"] == action["control"])
@@ -188,9 +192,10 @@ def off_task(action, controls, task) -> tuple[str, str]:
         return "", ""
     turns, about = effect
     if not about & (set(re.findall(r"\w{2,}", task.lower())) - FILLER):
-        return (f'I wanted to: {action["intent"]} -> NOT DONE: "{target["name"]}" has nothing to do with the task. '
-                "If what the task needs isn't in the list, use done and say you can't see it",
-                f'I can\'t see anything here for that, so I didn\'t press "{target["name"]}".')
+        return (f'I wanted to: {action["intent"]} -> NOT DONE YET: is "{target["name"]}" really a step towards the task? '
+                "If it is, choose it again. If what the task needs isn't here, use done and say you can't see it",
+                # Pausing is never a step towards something else, and a small model insists on it when there is no ad to skip.
+                f'I can\'t see anything here for that, so I didn\'t press "{target["name"]}".' if target["name"].lower().startswith("pause") else "")
     if wanted(task) and wanted(task) != turns:
         return (f'I wanted to: {action["intent"]} -> NOT DONE: pressing "{target["name"]}" would turn it {turns.upper()}, '
                 f'but the user wants it {wanted(task).upper()}. The button shows {state_now(target["name"])}, '
@@ -214,6 +219,8 @@ WANTS_HELP = re.compile(r"\b(help|support|learn|troubleshoot|why|info)", re.I)
 WINDOW_BUTTON = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore|restore down|close|close tab)$", re.I)
 WANTS_WINDOW = re.compile(r"^(?!.*\btabs?\b).*\b(minimi[sz]e|maximi[sz]e|restore|close|exit|quit|window)\b", re.I)
 
+
+NEW_TAB = re.compile(r"\b(new|another|separate|different) tab\b", re.I)
 
 # A small model can miss its own "sensitive" rule, so these words also ask you first.
 RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order|send|post|publish|"
@@ -268,11 +275,14 @@ class LocalModel:
             if wrong:
                 action = {**action, "action": "wait", "intent": "Look again, as what I wanted isn't in the list"}
         why, tell_user = off_task(action, controls, self.task)
-        if why:  # same again: one more chance, and if it still insists, press nothing
+        if why:  # same again: one more chance
             self.history.append(why)
             action = ask()
-            if self._not_what_it_said(action, controls) or off_task(action, controls, self.task)[0]:
+            tell_user = off_task(action, controls, self.task)[1]
+            if tell_user:  # it still wants something that can't be right, so press nothing
                 action = {**action, "action": "done", "text": tell_user}
+            elif self._not_what_it_said(action, controls):
+                action = {**action, "action": "wait", "intent": "Look again, as what I wanted isn't in the list"}
         print(f"  [answered in {time.time() - started:.0f}s]")
         reply = self._as_reply(action, controls)
         reply.timing = self.timing
@@ -361,6 +371,9 @@ class LocalModel:
     def _as_reply(self, action, controls):
         """Shape the answer like a Gemini reply."""
         name = action["action"]
+        # It often says "in a new tab" but picks navigate, which would replace the page the user is on.
+        if name == "navigate" and NEW_TAB.search(self.task) and NEW_TAB.search(action["intent"]):
+            name = "open_new_tab"
         if name == "done":
             step = SimpleNamespace(type="model_output",
                                    content=[SimpleNamespace(type="text", text=action["text"])])
