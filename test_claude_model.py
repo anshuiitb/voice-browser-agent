@@ -49,10 +49,10 @@ def test_steps_share_one_conversation_and_tasks_do_not():
     first = m.ask(input=START)
     assert first.steps[0].arguments["x"] == 30 and first.timing == {"read_tokens": 5, "write_tokens": 2}
     assert m.ask(input=result(), previous_interaction_id=first.id).steps[0].content[0].text == "ok"
-    assert len(started) == 1 and started[0].prompt.startswith(DESKTOP_PROMPT[:300])
+    assert started[0].prompt.startswith(DESKTOP_PROMPT[:100])
     assert "0 to 1000" not in started[0].prompt and "2000 pixels wide and 1000 high" in started[0].sent[0][1]["text"]
     m.ask(input=START)
-    assert len(started) == 2 and started[0].closed and len(started[1].sent) == 1
+    assert started[0].closed and len(started[0].sent) == 2 and len(started[1].sent) == 1
 
 
 def test_bad_answer_gets_one_more_chance_and_is_never_pressed():
@@ -193,3 +193,41 @@ def test_long_answers_and_extra_words_are_fine():
     long = {**DONE, "text": "It shows a video. " * 60}
     assert claude_model.problem_with(claude_model.tidy(long), schema_for([])) == ""
     assert claude_model.first_object('Sure: {"a": "x\ny"} and then {"b": 2}') == {"a": "x\ny"}
+
+
+TYPE = {"intent": "type it", "action": "type", "text": "cats", "press_enter": True, "sensitive": False}
+END = {"action": "done", "text": "Searched."}
+
+
+def several(*later, first=CLICK):
+    m, started = claude({**first, "next": list(later)}, DONE)
+    return m.ask(input=START), started
+
+
+def test_several_actions_in_one_answer():
+    reply, _ = several(TYPE, CLICK, END)
+    assert [s.name for s in reply.steps] == ["click", "type", "click"] and reply.batch and reply.final == "Searched."
+    assert "expects" in reply.steps[2].arguments and "expects" not in reply.steps[0].arguments
+
+
+@pytest.mark.parametrize("later, kept", [
+    ([{**TYPE, "sensitive": True}, END], 1), ([{**CLICK, "control": 99}, TYPE], 1), (["x", TYPE], 1), ([{"action": "wait"}], 1),
+    ([TYPE, {"action": "run_code"}, END], 2), ([END, TYPE], 1), ([TYPE] * 9, 6), ("nonsense", 1)])
+def test_later_actions_get_the_same_checks(later, kept):
+    m, _ = claude({**CLICK, "next": later})
+    reply = m.ask(input=START)
+    assert len(reply.steps) == kept
+    assert getattr(reply, "final", "") == ("Searched." if later == [END, TYPE] else "")
+
+
+def test_remembers_what_was_done_without_it():
+    m, started = claude(DONE)
+    m.remember("open youtube", "Opening YouTube.")
+    m.ask(input=START)
+    assert '- "open youtube" -> Opening YouTube.' in started[0].sent[0][1]["text"]
+
+
+def test_a_click_with_a_key_held_keeps_the_key():
+    name, args = act(action="click", control=2, hold="ctrl")
+    assert (name, args["hold"], args["x"]) == ("mouse_click", "ctrl", 500)
+    assert act(action="type", text="eggs", keep=True)[1]["press_enter"] is False

@@ -37,6 +37,8 @@ HUMAN_CHECK_FRAME = re.compile(r"recaptcha/(api2|enterprise)/bframe|hcaptcha\.co
 
 
 def key(name: str) -> str:
+    if "+" in name and len(name) > 1:  # "ctrl+End" -> "Control+End"
+        return "+".join(key(part.strip()) for part in name.split("+") if part.strip())
     return KEYS.get(name.lower().replace("_", ""), name)
 
 
@@ -272,13 +274,17 @@ class Browser:
                 continue
         return False
 
-    def execute(self, name: str, args: dict) -> dict:
+    def glance(self) -> dict:
+        """Just enough to do a simple command without a full look."""
+        return {"title": self.page.title(), "in_browser": True, "x": 500, "y": 500, "blank_tab": True}
+
+    def execute(self, name: str, args: dict, brief=False) -> dict:
         """Run one action. Errors are returned so Gemini can try another way."""
         try:
             if name == "open_app":
                 return {"status": "ok", **open_app(args["name"])}
             self._run(name, args)
-            self.page.wait_for_timeout(700)  # let the page react
+            self.page.wait_for_timeout(250 if brief else 700)  # let the page react
             return {"status": "ok"}
         except Exception as e:
             return {"error": str(e)[:500]}

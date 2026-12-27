@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from PIL import Image
 
-from local_model import ACTIONS, LocalModel, describe
+from local_model import ACTIONS, LocalModel, describe, off_task
 
 MODEL = "sonnet"
 TIMEOUT = 60
@@ -49,10 +49,11 @@ MORE = {
     "scroll": {"at": {**PLACE, "optional": True}, "amount": {"kind": "whole", "from": 1, "to": 30, "optional": True}},
     "type": {"keep": {"kind": "yes/no", "optional": True}},
 }
+MAX_NEXT = 5
 REMEMBER, FORGET_AFTER = 6, 15 * 60  # tasks, and seconds without a new one
 HOW = """
-A task can have several parts, such as "open Chrome, use my work profile and then open YouTube". Do them in order, one
-action at a time, and use done only when the last part is there. Opening the app is often just the first part.
+A task can have several parts, such as "open Chrome, use my work profile and then open YouTube". Do them in order, and
+use done only when the last part is there. Opening the app is often just the first part.
 If Chrome or Edge shows its list of profiles, click the one the user named, now or earlier, or the first one if they didn't.
 If a browser is already open with another profile, use the profile button near the top right of its window to switch.
 You also have the rest of the mouse and keyboard. A place is a control's number, or [x, y] in pixels of the screenshot.
@@ -68,6 +69,17 @@ press_key can have "times" to press it repeatedly. Keys include arrows, tab, del
   mute and playpause. scroll can also go "left" and "right", with "amount" (1 to 30 notches, normally 5) and "at" (place).
 type normally replaces what the box contains. Add "keep": true to type at the cursor and leave the rest alone, which you
   must do in documents, notes and code.
+
+Every answer takes seconds, so save the user time with "next": a list of up to 5 more actions to do straight after this one,
+without a new look. Each has "intent", "action", its details and "sensitive". Add it whenever you already know what follows:
+- click a text box, then type in it. Press several keys. Open several sites, each with open_new_tab. Several strokes of a drawing.
+- If the task has several parts and you can already see everything they need, plan all of them now.
+- Leave out anything that depends on what appears next, such as a search result, a menu item, a pop-up, or a page or app that
+  has just opened. Leave out clicks on things the first action may move, change or hide.
+The last item can be {"action": "done", "text": what you did}. That ends the task without a check, so add it only when nothing
+can go wrong that you'd need to see: opening a site the user only wanted open, scrolling, or a simple shortcut.
+Never add it after changing a switch, setting, form or file, playing or closing something, searching, or if the user asked a question.
+{"now": "The task is to search for cats. The search box is empty.", "finished": false, "intent": "Click the search box", "action": "click", "control": 2, "sensitive": false, "next": [{"intent": "Search for cats", "action": "type", "text": "cats", "press_enter": true, "sensitive": false}]}
 """
 
 
@@ -133,6 +145,10 @@ def tidy(action):
         action["intent"] = action["intent"][:250]
     if isinstance(action.get("control"), str) and action["control"].strip().isdigit():
         action["control"] = int(action["control"])
+    if action.get("action") == "type":
+        action.setdefault("press_enter", False)
+    if action.get("action") == "click" and any(action.get(f) for f in ("hold", "button", "clicks", "seconds")):
+        action.update(action="mouse_click", at=action.pop("control", None))  # a plain click would ignore those
     if isinstance(action.get("url"), str) and action["url"].strip():
         url = action["url"].strip()
         url = url if "://" in url else "https://" + url
@@ -171,6 +187,21 @@ def problem_with(action, schema) -> str:
         if not fits(rule, action.get(field), numbers):
             return f'"{field}" is missing or not allowed'
     return ""
+
+
+def usable(later, schema, size) -> list:
+    """The actions planned after the first, up to the first one that isn't right."""
+    good = []
+    for action in later[:MAX_NEXT] if isinstance(later, list) else []:
+        action = to_scale(tidy(action), size)
+        if isinstance(action, dict) and action.get("action") == "done":
+            action = {"intent": "Finish", "sensitive": False, **action}
+        if problem_with(action, schema) or action["action"] in ("wait", "hover"):
+            break
+        good.append(action)
+        if action["action"] == "done":
+            break
+    return good
 
 
 class Conversation:
@@ -234,7 +265,8 @@ class ClaudeModel(LocalModel):
 
     def __init__(self, model=None, desktop=False, start=Conversation):
         super().__init__(model or os.getenv("CLAUDE_MODEL") or MODEL, desktop=desktop)
-        self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot")
+        self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot").replace(
+            "Reply with the single next action as one", "Reply with the next action as one")
         self._start = lambda: start(self.model, self._prompt + HOW + EXTRA)
         self._earlier, self._last_time = [], 0.0  # [what you said, how it ended], kept only while the agent runs
         self._talk, self._used = self._start(), False  # started early, so the first answer is quick
@@ -242,14 +274,29 @@ class ClaudeModel(LocalModel):
     def _new_task(self):
         """A fresh conversation each time, so one task's screens aren't sent again with the next."""
         if self._used or not self._talk.alive():
-            self._talk.close()
-            self._talk, self._used = self._start(), False
+            self._fresh_talk()
         if time.monotonic() - self._last_time > FORGET_AFTER:
             self._earlier = []
         self._first = True
         self._current = [self.task, "stopped before it was finished"]
         self._recent = list(self._earlier)
         self._earlier = [*self._earlier, self._current][-REMEMBER:]
+
+    def _fresh_talk(self):
+        self._talk.close()
+        self._talk, self._used = self._start(), False
+
+    def finished(self, text):
+        """The task is over. Starting the next conversation now means the next task needn't wait for it."""
+        self._current[1] = text[:300]
+        self._fresh_talk()
+
+    def remember(self, task, ended):
+        """Something quick.py did, so "and search there" still makes sense."""
+        if time.monotonic() - self._last_time > FORGET_AFTER:
+            self._earlier = []
+        self._last_time = time.monotonic()
+        self._earlier = [*self._earlier, [task, ended]][-REMEMBER:]
 
     def _before(self) -> str:
         if not self._first or not self._recent:
@@ -262,9 +309,23 @@ class ClaudeModel(LocalModel):
     def _as_reply(self, action, controls):
         self._last_time = time.monotonic()
         self._current[0] = self.task  # with anything added along the way
+        reply = super()._as_reply(action, controls)
         if action["action"] == "done":
-            self._current[1] = action["text"][:300]
-        return super()._as_reply(action, controls)
+            self.finished(action["text"])
+            return reply
+        for later in action.get("next", []):
+            if later["action"] == "done":
+                reply.final = later["text"]
+                break
+            # The same checks as for a first action. If one fails, look again before going on.
+            if later["sensitive"] or self._not_what_it_said(later, controls) or off_task(later, controls, self.task)[0]:
+                break
+            step = super()._as_reply(later, controls).steps[0]
+            if later["action"] == "click":
+                step.arguments["expects"] = next(c["name"] for c in controls if c["number"] == later["control"])
+            reply.steps.append(step)
+        reply.batch = len(reply.steps) > 1
+        return reply
 
     def close(self):
         self._talk.close()
@@ -306,6 +367,8 @@ class ClaudeModel(LocalModel):
             self.timing["write_tokens"] += usage.get("output_tokens") or 0
             try:
                 action = to_scale(tidy(first_object(text)), size)
+                if isinstance(action, dict):
+                    action["next"] = usable(action.get("next"), schema, size)
                 wrong = problem_with(action, schema)
             except ValueError:
                 wrong = "it isn't a JSON object"

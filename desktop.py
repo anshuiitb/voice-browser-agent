@@ -183,6 +183,7 @@ class Desktop:
         for number in PROPERTIES.values():
             self._want.AddProperty(number)
         self._home = self._working_on = None
+        self._brief = False
         self._size = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
     # --- Giving the screen to the agent and back to you ---
@@ -329,11 +330,15 @@ class Desktop:
 
     def observe(self) -> dict:
         self._leave_my_window()  # Windows may pick it when another window closes
-        first = self.screenshot()
-        time.sleep(0.4)
+        before = user32.GetForegroundWindow()
+        first, started = self.screenshot(), time.time()
+        elements = self._everything_in_front()  # reading the controls fills the gap between the two pictures
+        time.sleep(max(0, 0.4 - (time.time() - started)))
         png = self.screenshot()
-        self._looked_at = user32.GetForegroundWindow()
-        elements = self._everything_in_front()
+        front = user32.GetForegroundWindow()
+        if front != before or difference(first, png) > 0.0005:
+            elements = self._everything_in_front()  # something changed meanwhile, so the list may be old
+        self._looked_at = front
         in_browser = bool(self._looked_at) and program(self._looked_at) in BROWSERS
         for _ in range(5):  # browsers list a page's contents only a moment after it loads
             if self._page_is_listed(elements, in_browser):
@@ -465,8 +470,23 @@ class Desktop:
         except Exception:
             return None
 
-    def execute(self, name: str, args: dict) -> dict:
+    def glance(self) -> dict:
+        """Just enough to do a simple command without a full look."""
+        self._leave_my_window()
+        self._looked_at = front = user32.GetForegroundWindow()
+        title, box = window_title(front) if front else "", wintypes.RECT()
+        if front:
+            user32.GetWindowRect(ctypes.c_void_p(front), ctypes.byref(box))
+        centre = (box.left + box.right) / 2 / self._size[0], (box.top + box.bottom) / 2 / self._size[1]
+        x, y = centre if box.right > box.left and all(0 < c < 1 for c in centre) else (0.5, 0.5)
+        in_browser = bool(front) and program(front) in BROWSERS
+        return {"title": title, "in_browser": in_browser, "x": round(x * 1000), "y": round(y * 1000),
+                "blank_tab": in_browser and title.lower().startswith("new tab")}
+
+    def execute(self, name: str, args: dict, brief=False) -> dict:
+        """brief: another action follows at once, so don't wait for the screen to finish changing."""
         self._check_stop()
+        self._brief = brief
         try:
             front = user32.GetForegroundWindow()
             if self._only and front != self._only:
@@ -480,7 +500,7 @@ class Desktop:
             tabs = len(self._tabs()) if in_browser and name != "close_tab" else 0
             owner, before = program(front) if front else "", set(apps._windows())
             extra = self._run(name, args) or {}
-            time.sleep(0.7)  # let the app react
+            time.sleep(0.25 if brief else 0.7)  # let the app react
             # Only if the same window is still in front: another one can have fewer tabs.
             if tabs and not closing and name != "drag" and user32.GetForegroundWindow() == front and len(self._tabs()) < tabs:
                 raise Stopped("A tab closed that I didn't mean to close, so I stopped. Ctrl+Shift+T brings it back.")
@@ -583,7 +603,7 @@ class Desktop:
             self._press("enter")
         else:
             os.startfile(url)  # your default browser, with your logins
-        time.sleep(2)
+        time.sleep(0.6 if self._brief else 2)
 
     def _run(self, name, a):
         if name == "open_app":

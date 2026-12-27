@@ -8,6 +8,7 @@ from browser import Browser, open_login_window, profile_folder
 from claude_model import ClaudeModel
 from gemini import MODELS, Gemini, make_client
 from local_model import LocalModel
+from quick import do_at_once
 from recorder import Recorder
 from timing import save_timings, send_remaining, set_up_langsmith
 from voice import Transcriber, listen
@@ -125,7 +126,10 @@ def main(record=False, timed=False, browser=False, ui=None):
                 screen.take_over()
                 try:
                     show = (lambda text: ui.say(text.partition(": ")[2] or text, "working")) if small else print
-                    answer = run_task(build_agent(brain, screen, ask_first, recorder, show, ui.hear), screen, task)
+                    answer = None if recorder else do_at_once(task, screen)
+                    if answer and isinstance(brain, ClaudeModel):
+                        brain.remember(task, answer)
+                    answer = answer or run_task(build_agent(brain, screen, ask_first, recorder, show, ui.hear), screen, task)
                     final = screen.screenshot() if recorder else b""
                 finally:
                     screen.hand_back()

@@ -21,6 +21,7 @@ MAX_WAITS = 4  # waiting longer than this for a screen that isn't changing is po
 MAX_REPEATS = 2  # the same action in the same situation; a third time means it is stuck
 # "Are you human?" checks are for you, not the agent.
 HUMAN_CHECK = re.compile(r"captcha|not a robot|are (you )?human|google\.[a-z.]+/sorry/", re.I)
+NEEDS_A_LOOK = re.compile(HUMAN_CHECK.pattern + r"|who.s using|choose (a |your )?profile", re.I)
 HUMAN_CHECK_MESSAGE = ("This page wants to check you're human, so I stopped. "
                        "Complete it in the browser yourself, then ask me again.")
 TOOLS = [
@@ -44,6 +45,8 @@ class State(TypedDict, total=False):
     calls: list[Any]             # actions Gemini asked for
     answer: str
     steps: int
+    batch: bool                  # the actions were planned from one look, so check before each one
+    final: str                   # what to tell the user if they all go well
     added: str                   # what the user said while an action was waiting
     tried: dict                  # how often each action was tried in each situation
 
@@ -105,21 +108,27 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
             "answer": text,
             "steps": state.get("steps", 0) + 1,
             "task": task, "added": "",
+            "batch": getattr(reply, "batch", False), "final": getattr(reply, "final", ""),
         }
 
     def act(state: State) -> State:
         results, view, tried, added = [], state["view"], dict(state.get("tried", {})), ""
+        batch, off_plan, url = state.get("batch"), "", screen.location()
 
         def answer(call, outcome):
             results.append({
                 "type": "function_result", "name": call.name, "call_id": call.id,
                 "result": [
-                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome, **about(view)})},
+                    {"type": "text", "text": json.dumps({"url": url, **outcome, **about(view)})},
                     image(view["png"]),
                 ],
             })
-        for call in state["calls"]:
-            args = dict(call.arguments or {})
+        for i, call in enumerate(state["calls"]):
+            args, last = dict(call.arguments or {}), i == len(state["calls"]) - 1
+            expected = args.pop("expects", "")
+            if off_plan:
+                answer(call, {"error": f"not done, as {off_plan}", "screen_changed": False})
+                continue
             added = added or hear()  # they may have changed their mind while it was thinking
             if added:
                 answer(call, {"error": "not done, as the user just said something new", "screen_changed": False})
@@ -127,13 +136,18 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
             show(f"  -> {call.name}: {args.get('intent') or args.get('url') or args.get('name', '')}")
             with span("human_check"):
                 blocked = screen.human_check()
-            if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
+            if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {url}"):
                 note(state, call.name, args, "", {"error": "stopped at a human check"})
                 return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
             hit = screen.what_is_at(args)
+            if expected and expected[:40] not in hit:  # the action before moved or changed things
+                off_plan = "the screen changed after the action before it. Look again"
+                view, url = screen.observe(), screen.location()
+                answer(call, {"error": f"not done, as {off_plan}", "screen_changed": True})
+                continue
             if call.name == "drag":
                 args["onto"] = screen.what_is_at(dict(zip("xy", args["path"][-1])))
-            now = situation(view, screen.location(), call.name, args, hit)
+            now = situation(view, url, call.name, args, hit)
             tried[now] = tried.get(now, 0) + 1
             limit = MAX_WAITS if call.name in ("wait", "take_screenshot") else MAX_REPEATS
             if tried[now] > limit:
@@ -155,7 +169,13 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
                     return {"calls": [], "answer": "Stopped: you declined that action."}
                 outcome["safety_acknowledgement"] = True
             with span("do_action", action=call.name):
-                outcome.update(screen.execute(call.name, args))
+                outcome.update(screen.execute(call.name, args, **({"brief": True} if batch and not last else {})))
+            if batch and not last and "error" not in outcome:
+                note({"view": view}, call.name, args, hit, outcome)
+                answer(call, {**outcome, **({"hit": hit} if hit else {})})
+                continue
+            if batch and "error" in outcome:
+                off_plan = "the action before it failed"
             after = screen.what_is_at(args)
             with span("look"):
                 new_view = screen.observe()
@@ -168,8 +188,12 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
             outcome["screen_changed"] = ("now_there" in outcome or states[0] != states[1]
                                          or difference(view["png"], new_view["png"]) > 0.001)
             note({"view": view}, call.name, args, hit, outcome)
-            view = new_view
+            view, url = new_view, screen.location()
             answer(call, outcome)
+            if (state.get("final") and last and not off_plan and not added and outcome["screen_changed"]
+                    and not view["problem"] and not NEEDS_A_LOOK.search(url) and not screen.human_check()):
+                brain.finished(state["final"])
+                return {"calls": [], "answer": state["final"], "view": view}
         return {"message": results, "view": view, "tried": tried, "added": added}
 
     def after_think(state: State):

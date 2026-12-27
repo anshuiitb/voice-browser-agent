@@ -18,8 +18,10 @@ from faster_whisper.vad import VadOptions, get_speech_timestamps
 from timing import span
 from voice import LIVE_SECONDS, RATE
 
+GUESS_AFTER = 0.45  # start writing it down this long into the silence, in case you've finished
 PAUSE = 1.1  # seconds of silence that mean you've finished a sentence
 LONGEST = 30
+MAX_GUESSES = 2  # for each sentence, as Google limits how often you can ask
 STEP = RATE // 4
 VOICE = VadOptions(min_speech_duration_ms=200, min_silence_duration_ms=100, speech_pad_ms=0)
 NAME = re.compile(r"^\W*((hey|hi|ok|okay)\W+)?computer\b\W*", re.I)
@@ -30,7 +32,7 @@ class Sentences:
     """Cuts a stream of sound into sentences, at the pauses."""
 
     def __init__(self):
-        self._sound, self.speaking, self._start, self._end = np.zeros(0, dtype="float32"), False, 0, 0
+        self._sound, self.speaking, self._start, self.end = np.zeros(0, dtype="float32"), False, 0, 0
 
     def add(self, sound):
         """Returns a finished sentence, or None."""
@@ -38,21 +40,52 @@ class Sentences:
         skipped = max(0, self._sound.size - RATE * 2)
         found = get_speech_timestamps(self._sound[skipped:], VOICE)
         if found:
-            self._end = skipped + found[-1]["end"]
+            self.end = skipped + found[-1]["end"]
             if not self.speaking:
                 self.speaking, self._start = True, max(0, skipped + found[0]["start"] - int(RATE * 0.4))
         if not self.speaking:
             self._sound = self._sound[-RATE:]
             return None
-        if self._sound.size - self._end < PAUSE * RATE and self._sound.size - self._start < LONGEST * RATE:
+        if self._sound.size - self.end < PAUSE * RATE and self._sound.size - self._start < LONGEST * RATE:
             return None
-        cut = min(self._sound.size, self._end + int(RATE * 0.3))
+        cut = min(self._sound.size, self.end + int(RATE * 0.3))
         sentence = self._sound[self._start:cut]
         self._sound, self.speaking = self._sound[cut:], False
         return sentence
 
+    def maybe_finished(self):
+        """(where it ends, the sound so far) once you go quiet. If you go on talking, it wasn't finished."""
+        if not self.speaking or self._sound.size - self.end < GUESS_AFTER * RATE:
+            return None
+        return self.end, self._sound[self._start:min(self._sound.size, self.end + int(RATE * 0.3))]
+
     def so_far(self):
         return self._sound[self._start:][-RATE * LIVE_SECONDS:]
+
+
+class Guess:
+    """Writes a sentence down while waiting to see if you've finished it."""
+
+    def __init__(self, transcribe, end, sound):
+        self.end, self._text = end, None
+        self._thread = threading.Thread(target=self._run, args=(transcribe, sound), daemon=True)
+        self._thread.start()
+
+    def _run(self, transcribe, sound):
+        try:
+            self._text = transcribe(sound)
+        except Exception:  # then it's written down again in the ordinary way
+            pass
+
+    def same(self, end):
+        return abs(self.end - end) < RATE * 0.15  # the detector's answer moves a little as time passes
+
+    def busy(self):
+        return self._thread.is_alive()
+
+    def text(self):
+        self._thread.join()
+        return self._text
 
 
 class _Meter(IUnknown):
@@ -136,7 +169,7 @@ class Ears:
                 self._on_problem(f"I can't hear you: {e}")
 
     def _listen(self, sounds, off):
-        sentences, noisy = Sentences(), False
+        sentences, noisy, guess, guesses = Sentences(), False, None, 0
         while not off.is_set():
             try:
                 sound = sounds.get(timeout=0.2)
@@ -145,19 +178,22 @@ class Ears:
             noisy = noisy or self._playing()
             sentence = sentences.add(sound)
             if sentence is not None:
-                text = self._understand(sentence, noisy)
-                noisy = False
+                text = self._understand(sentence, noisy, guess if guess and guess.same(sentences.end) else None)
+                noisy, guess, guesses = False, None, 0
                 if text and not off.is_set():
                     self._on_sentence(text)
             elif not sentences.speaking:
                 noisy = False
-            elif sounds.empty() and not noisy:  # skip the live words if we're behind
+            elif not noisy and guesses < MAX_GUESSES and (quiet := sentences.maybe_finished()) and not (
+                    guess and guess.same(quiet[0])):
+                guess, guesses = Guess(self._transcribe, *quiet), guesses + 1
+            elif sounds.empty() and not noisy and not (guess and guess.busy()):  # skip the live words if we're behind
                 with span("speech_live"):
                     words = self._transcribe(sentences.so_far(), live=True)
                 if words and not off.is_set():
                     self._on_words(words)
 
-    def _understand(self, sentence, noisy) -> str:
+    def _understand(self, sentence, noisy, guess=None) -> str:
         if noisy:  # check on this computer first, so a video's sound is never sent to Google
             heard = self._transcribe(sentence, live=True)
             if STOP.match(heard):
@@ -165,4 +201,5 @@ class Ears:
             if not NAME.match(heard):
                 return ""
         with span("speech_final"):
-            return NAME.sub("", self._transcribe(sentence)).strip()
+            text = guess.text() if guess and not noisy else None
+            return NAME.sub("", self._transcribe(sentence) if text is None else text).strip()

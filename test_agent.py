@@ -234,3 +234,70 @@ def test_local_and_claude_models_are_told_the_new_words(screen):
     brain._chat = chat
     run_task(build_agent(brain, screen, lambda _: True, hear=Listener(_3="and mute it")), screen, "pause it")
     assert "Then the user said" not in tasks[0] and "Task: pause it\nThen the user said: and mute it" in tasks[1]
+
+
+class Planner(FakeGemini):
+    """Plans several actions from one look, like ClaudeModel."""
+    def __init__(self, *turns, final=""):
+        super().__init__(*turns)
+        self.final, self.ended = final, []
+
+    def ask(self, **kw):
+        reply = super().ask(**kw)
+        reply.batch, reply.final = len(reply.steps) > 1, self.final if len(self.sent) == 1 else ""
+        return reply
+
+    def finished(self, text):
+        self.ended.append(text)
+
+
+CLICK_THEN_TYPE = [call("click", x=500, y=500), call("type", text="hello", press_enter=True)]
+
+
+def result(g, turn, i):
+    return json.loads(g.sent[turn]["input"][i]["result"][0]["text"])
+
+
+def test_a_plan_runs_with_one_look_and_can_end_the_task(screen, monkeypatch):
+    looks, observe = [], screen.observe
+    monkeypatch.setattr(screen, "observe", lambda: looks.append(1) or observe())
+    g = Planner(CLICK_THEN_TYPE, final="Typed it")
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "x") == "Typed it"
+    assert screen.page.title() == "hello" and len(g.sent) == 1 and len(looks) == 2 and g.ended == ["Typed it"]
+
+
+def test_looks_again_instead_of_ending_if_nothing_changed(screen):
+    g = Planner([call("press_key", key="shift"), call("press_key", key="shift")], [say("Checked")], final="Did it")
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "x") == "Checked"
+
+
+def test_the_rest_of_a_plan_is_dropped_if_a_step_fails(screen):
+    g = Planner([call("navigate", url="file:///C:/x"), *CLICK_THEN_TYPE], [say("ok")], final="Did it")
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "x") == "ok"
+    assert screen.page.title() != "hello" and len(g.sent[1]["input"]) == 3 and "not done" in result(g, 1, 2)["error"]
+
+
+def test_a_planned_click_must_still_be_on_the_same_thing(screen):
+    g = Planner([call("press_key", key="shift"), call("click", x=500, y=500, expects="Delete account"), call("type", text="a", press_enter=True)],
+                [say("ok")])
+    run_task(build_agent(g, screen, lambda _: False), screen, "x")
+    assert "changed" in result(g, 1, 1)["error"] and screen.page.evaluate("document.activeElement.id") != "box"
+
+
+def test_each_planned_action_still_needs_approval(screen):
+    g = Planner([call("press_key", key="shift"), call("click", x=500, y=500, intent="Pay now")], final="Paid")
+    screen.page.evaluate("document.body.innerHTML = '<button style=\"position:absolute;left:620px;top:400px;width:200px;height:100px\">Pay now</button>'")
+    asked = []
+    assert "declined" in run_task(build_agent(g, screen, lambda q: asked.append(q) or False), screen, "x") and asked
+
+
+def test_something_said_during_a_plan_stops_the_rest(screen):
+    words = iter(["", "", "no, wait"])
+    g = Planner(CLICK_THEN_TYPE, [say("ok")], final="Did it")
+    assert run_task(build_agent(g, screen, lambda _: False, hear=lambda: next(words, "")), screen, "x") == "ok"
+    assert screen.page.title() != "hello"
+
+
+def test_shortcuts_can_be_written_the_usual_way():
+    from browser import key
+    assert key("ctrl+End") == "Control+End" and key("Escape") == "Escape" and key("+") == "+" and key("shift+a") == "Shift+a"

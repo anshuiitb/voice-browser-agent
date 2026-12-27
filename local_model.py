@@ -241,7 +241,8 @@ class LocalModel:
         else:
             details, image = input[-1]["result"]
             picture, now = image["data"], json.loads(details["text"])
-            self.history[-1] += self._what_happened(now)
+            for i, result in enumerate(input, -len(input)):  # one for each action, and the last has the newest look
+                self.history[i] += self._what_happened(json.loads(result["result"][0]["text"]))
             new = now.get("now_there", "")
             meaning = state_now(new.partition(": ")[2]) if new.startswith("button") else ""
             self.last_result = (f'\nResult of your last action: {meaning}. If that is what the user wants, '
