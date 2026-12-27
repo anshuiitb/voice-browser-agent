@@ -75,6 +75,10 @@ class Terminal:
     def confirm(self, question) -> bool:
         return confirm(question)
 
+    def hear(self) -> str:
+        """Anything you said while the agent worked. The terminal doesn't listen then."""
+        return ""
+
 
 def main(record=False, timed=False, browser=False, ui=None):
     """browser=True uses a separate browser window instead of your own screen and apps.
@@ -99,7 +103,7 @@ def main(record=False, timed=False, browser=False, ui=None):
         print("I'll use your own apps with your mouse and keyboard. To stop me: press F9, "
               "or push the mouse into the top-left corner.")
     if small:
-        ui.say("Press F8 and say what to do, or type it." + (
+        ui.say("Press F8 and just talk. I'll keep listening until you press it again." + (
             f" Pictures of {'the browser window' if browser else 'your screen'} go to Anthropic." if isinstance(brain, ClaudeModel) else "") + (
             " Your voice goes to Google." if "Google" in transcribe.name else ""))
 
@@ -121,7 +125,7 @@ def main(record=False, timed=False, browser=False, ui=None):
                 screen.take_over()
                 try:
                     show = (lambda text: ui.say(text.partition(": ")[2] or text, "working")) if small else print
-                    answer = run_task(build_agent(brain, screen, ask_first, recorder, show), screen, task)
+                    answer = run_task(build_agent(brain, screen, ask_first, recorder, show, ui.hear), screen, task)
                     final = screen.screenshot() if recorder else b""
                 finally:
                     screen.hand_back()

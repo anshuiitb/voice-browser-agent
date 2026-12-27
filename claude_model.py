@@ -23,7 +23,10 @@ Each message is a new look at the screen. Pictures, lists and control numbers in
 Reply with the JSON object only.
 The task was usually spoken, so a name or word in it may have been misheard as one that sounds similar. If it doesn't
 make sense as written, work out from the sound and the screen what the user most likely said, and do that.
-For example, "open crow" means open Chrome. If it already makes sense, don't change it."""
+For example, "open crow" means open Chrome. If it already makes sense, don't change it.
+"Then the user said" is something they added while you worked. It may add a step, correct you or replace the task.
+The microphone stays on, so it can also hear the user talking to someone else. If the words are clearly not a request
+for this computer, ignore them. If there is nothing else to do, use done with the text "I don't think that was for me.\""""
 
 
 def problem_with(action, schema) -> str:

@@ -13,16 +13,16 @@ import tkinter as tk
 
 import comtypes
 
-from desktop import to_front, user32
-from voice import listen
+from desktop import Stopped, to_front, user32
+from ears import STOP, Ears
 
 TALK_KEY = 0x77  # F8, next to F9, which stops the agent
 HIDE_FROM_CAPTURE, NO_FOCUS, NOT_IN_TASKBAR, SEE_THROUGH, CLICK_THROUGH = 0x11, 0x08000000, 0x80, 0x80000, 0x20
 BACK, PANEL, TEXT, FAINT = "#1b1c22", "#2a2c35", "#f2f2f5", "#9a9daa"
 LOOKS = {  # state -> (dot colour, title)
     "loading": ("#e0b341", "Getting ready"), "stopped": ("#ef5b5b", "Something went wrong"),
-    "ready": ("#4cc38a", "Ready"), "listening": ("#ef5b5b", "Listening"),
-    "working": ("#5b9cf5", "Working  -  F9 to stop"), "asking": ("#e0b341", "Is this OK?")}
+    "ready": ("#9a9daa", "Off  -  press F8 and talk"), "listening": ("#4cc38a", "Listening"),
+    "working": ("#5b9cf5", "Working"), "asking": ("#e0b341", "Is this OK?")}
 
 user32.GetAncestor.restype = ctypes.c_void_p
 
@@ -30,7 +30,8 @@ user32.GetAncestor.restype = ctypes.c_void_p
 class Overlay:
     def __init__(self):
         self._messages, self._answers = queue.Queue(), queue.Queue()  # to the window, and from it
-        self._finished = threading.Event()  # you've stopped speaking
+        self._heard = queue.Queue()  # what you said or typed, waiting for the agent
+        self._ears, self._listening, self._stop_task = None, False, threading.Event()
         self.closed, self._state, self._was_in_front, self._drag = False, "", None, (0, 0)
         self._build()
         self._look("loading", "Loading the speech model...")
@@ -41,29 +42,50 @@ class Overlay:
         self._messages.put((state, text.strip()))
 
     def next_task(self, transcribe) -> str | None:
-        """What you typed or said. None means you closed the window."""
-        self._forget_answers()
+        """What you say or type next. None means you closed the window."""
+        self._ears = self._ears or Ears(transcribe, self._show_words, self._sentence, self._deaf)
         self._messages.put(("ready", None))
-        answer = "" if self.closed else self._answers.get()
-        if self.closed:
-            return None
-        if answer != "speak":
-            return answer[1]
-        self._finished.clear()
-        self.say("Speak now. Press F8 again when you're done.", "listening")
-        heard = listen(transcribe, self._finished.is_set, lambda words: words and self.say(words, "listening"))
-        return None if self.closed else heard
+        self._stop_task.clear()
+        task = None if self.closed else self._heard.get()
+        self._stop_task.clear()
+        return None if self.closed else task
+
+    def hear(self) -> str:
+        """What you said while the agent was working. Raises Stopped if you want it to stop."""
+        if self._stop_task.is_set() or self.closed:
+            raise Stopped("You stopped the agent.")
+        words = []
+        while not self._heard.empty():
+            words.append(self._heard.get_nowait() or "")
+        return " ".join(words).strip()
 
     def confirm(self, question) -> bool:
-        self._forget_answers()
+        while not self._answers.empty():
+            self._answers.get_nowait()
         self.say(question, "asking")
         answer = not self.closed and self._answers.get()
         self.say("OK" if answer is True else "Not doing that.", "working")
         return answer is True
 
-    def _forget_answers(self):
-        while not self._answers.empty():
-            self._answers.get_nowait()
+    # --- Used by the listening thread ---
+
+    def _show_words(self, words):
+        self._messages.put(("words", words))
+
+    def _sentence(self, text):
+        if self._state == "asking":
+            # Only the button can say yes, as anyone nearby could say it.
+            if STOP.match(text) or text.lower().strip(" .!") in ("no", "nope", "don't"):
+                self._answers.put(False)
+            return
+        if self._state == "working" and STOP.match(text):
+            self._stop_task.set()
+            return
+        self._messages.put(("words", text))
+        self._heard.put(text)
+
+    def _deaf(self, problem):
+        self._messages.put(("off", problem))
 
     # --- The window ---
 
@@ -82,6 +104,8 @@ class Overlay:
         user32.GetAsyncKeyState(TALK_KEY)  # forget earlier presses
         self._tick()
         self._root.mainloop()
+        if self._ears:
+            self._ears.stop()
         self._root.destroy()
         worker.join()
 
@@ -113,7 +137,7 @@ class Overlay:
         self._text.pack(fill="x", padx=12, pady=(0, 7))
 
         self._ask_row, self._yes_row = tk.Frame(root, bg=BACK), tk.Frame(root, bg=BACK)
-        self._speak = self._button(self._ask_row, "Speak (F8)", self._talk, "#3b6fd4")
+        self._speak = self._button(self._ask_row, "Start (F8)", self._talk, "#3b6fd4")
         self._speak.pack(side="left")
         self._box = tk.Entry(self._ask_row, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=("Segoe UI", 9))
         self._box.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=4)
@@ -156,19 +180,25 @@ class Overlay:
         return self._root.winfo_reqheight()
 
     def _look(self, state, text=None):
+        if state == "ready" and self._listening:
+            state = "listening"
         if state != self._state:
-            colour, title = LOOKS[state]
-            self._dot.config(fg=colour)
-            self._title.config(text=title)
-            self._speak.config(text="Done (F8)" if state == "listening" else "Speak (F8)")
+            self._state = state
             for row, states in ((self._ask_row, ("ready", "listening")), (self._yes_row, ("asking",))):
                 row.pack(fill="x", padx=12, pady=(0, 11)) if state in states else row.pack_forget()
             # While it works, the agent may need to click something underneath.
             self._style(add=CLICK_THROUGH) if state == "working" else self._style(remove=CLICK_THROUGH)
-            self._state = state
+        colour, title = LOOKS[state]
+        if state == "working":
+            title += "  -  F8 to stop, or just talk" if self._listening else "  -  F9 to stop"
+        self._dot.config(fg=colour)
+        self._title.config(text=title)
+        self._speak.config(text="Stop (F8)" if self._listening else "Start (F8)")
         if text is not None:
-            # When speaking, the newest words matter most.
-            self._text.config(text=text if len(text) <= 260 else "..." + text[-257:] if state == "listening" else text[:257] + "...")
+            self._text.config(text=text if len(text) <= 260 else text[:257] + "...")
+        self._fit()
+
+    def _fit(self):
         bottom, height = self._root.winfo_y() + self._root.winfo_height(), self._height()
         if height != self._root.winfo_height():  # grow upwards, so it stays on the screen
             self._root.geometry(f"{self._width}x{height}+{self._root.winfo_x()}+{max(0, bottom - height)}")
@@ -178,16 +208,34 @@ class Overlay:
             state, text = self._messages.get_nowait()
             if state == "close":
                 return self._root.quit()
-            self._look(state, text)
+            if state == "words":  # the newest words matter most
+                self._text.config(text="\u201c" + (text if len(text) <= 200 else "..." + text[-197:]) + "\u201d")
+                self._fit()
+            elif state == "off":
+                self._listening = False
+                self._look("ready" if self._state == "listening" else self._state, text)
+            else:
+                self._look(state, text)
         if user32.GetAsyncKeyState(TALK_KEY) & 1:
             self._talk()
         self._root.after(40, self._tick)
 
     def _talk(self):
-        if self._state == "listening":
-            self._finished.set()
-        elif self._state == "ready":
-            self._answer("speak")
+        """F8: listen until it's pressed again. Turning it off also stops what the agent is doing."""
+        if not self._ears or self._state in ("loading", "stopped"):
+            return
+        self._listening = not self._listening
+        if self._listening:
+            self._ears.start()
+            self._look(self._state, "I'm listening. Say what to do." if self._state == "ready" else None)
+            return
+        self._ears.stop()
+        while not self._heard.empty():
+            self._heard.get_nowait()
+        if self._state in ("working", "asking"):
+            self._stop_task.set()
+            self._answers.put(False)
+        self._look("ready" if self._state == "listening" else self._state)
 
     def _answer(self, answer):
         self._answers.put(answer)
@@ -206,14 +254,14 @@ class Overlay:
 
     def _typed(self):
         text = self._box.get().strip()
-        if text and self._state == "ready":
+        if text and self._state in ("ready", "listening"):
             self._box.delete(0, "end")
             self._stop_typing()
-            self._root.after(200, lambda: self._answer(("typed", text)))
+            self._root.after(200, lambda: self._heard.put(text))
 
     def _close(self):
         self.closed = True
-        self._finished.set()
+        self._heard.put(None)
         self._answers.put(False)
         self._root.withdraw()
         self._root.after(0, self._root.quit)

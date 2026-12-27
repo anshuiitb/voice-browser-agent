@@ -3,6 +3,7 @@
 Speak a task and an AI model carries it out on your computer, using your own apps and browsers.
 
 - `overlay.py`: the small window that stays on top
+- `ears.py`: hands-free listening
 - `voice.py`: live speech-to-text on this computer (Whisper)
 - `cloud_voice.py`: optional, more accurate speech-to-text at Google
 - `agent.py`: the LangGraph loop: look at the screen, act, repeat
@@ -27,9 +28,18 @@ After the first time, you can double-click `Start voice agent.cmd` instead, whic
 
 ## Using it
 
-A small window sits in the bottom right corner, on top of everything. Press **F8** and speak, then F8 again when
-you're done. Or click its box and type. Drag it by its top edge, and close it with the ✕. The agent can't see it in its
-pictures, and clicks go through it while the agent works.
+A small window sits in the bottom right corner, on top of everything. Press **F8** once and just talk. It keeps
+listening, and starts whenever you pause. Press F8 again to stop listening, and to stop what it's doing.
+
+- **While it works, keep talking.** "And mute it" adds a step, and "no, the other one" corrects it.
+- **Say "stop"** to stop the task but keep listening.
+- **If your speakers are playing,** start with "computer", as in "computer, skip the ad". Otherwise a video could
+  give it orders. With headphones there's no need.
+- You can also click the box and type.
+
+It hears anyone near the microphone while it's on, so turn it off when you're talking to someone else.
+Drag the window by its top edge, and close it with the ✕. The agent can't see it in its pictures, and clicks go
+through it while the agent works.
 To use the terminal instead, run `uv run python main.py --terminal`.
 
 No browser opens at the start. Say what you want, such as "open Chrome", "open YouTube" or "open Spotify".
@@ -58,7 +68,7 @@ SPEECH=gemini
 GEMINI_API_KEY=your-key
 ```
 
-**Recordings of what you say are then sent to Google.** With a free key, Google may use them to improve its products
+**Recordings of everything it hears you say while listening is on are then sent to Google.** With a free key, Google may use them to improve its products
 and people may review them. With a paid key it doesn't. If Google is busy or offline, the local model's text is used.
 
 ## Speaking another language

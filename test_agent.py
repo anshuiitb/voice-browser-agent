@@ -202,3 +202,35 @@ def test_small_label_changes_count_as_changes(screen):
     run_task(build_agent(g, screen, lambda _: True), screen, "x")
     result = json.loads(g.sent[1]["input"][0]["result"][0]["text"])
     assert result["now_there"] == "button: Stop" and result["screen_changed"]
+
+
+class Listener:
+    """Says each thing once, at the given call to hear()."""
+    def __init__(self, **said):
+        self.said, self.calls = {int(k[1:]): v for k, v in said.items()}, 0
+
+    def __call__(self):
+        self.calls += 1
+        return self.said.get(self.calls, "")
+
+
+def test_words_said_while_thinking_come_before_the_waiting_action(screen):
+    g = FakeGemini([call("click", x=500, y=500)], [say("Done")])
+    # hear() is called before thinking, then before the action
+    run_task(build_agent(g, screen, lambda _: True, hear=Listener(_2="no, the other one")), screen, "x")
+    assert screen.page.evaluate("document.activeElement.id") != "box"
+    result, words = g.sent[1]["input"]
+    assert "just said something new" in result["result"][0]["text"] and "no, the other one" in words["text"]
+
+
+def test_local_and_claude_models_are_told_the_new_words(screen):
+    from local_model import LocalModel
+    brain, tasks = LocalModel(), []
+    replies = [{"action": "wait", "intent": "x"}, {"action": "done", "intent": "x", "text": "ok"}]
+
+    def chat(question, *_):
+        tasks.append(question)
+        return {"now": "", "sensitive": False, **replies.pop(0)}
+    brain._chat = chat
+    run_task(build_agent(brain, screen, lambda _: True, hear=Listener(_3="and mute it")), screen, "pause it")
+    assert "Then the user said" not in tasks[0] and "Task: pause it\nThen the user said: and mute it" in tasks[1]

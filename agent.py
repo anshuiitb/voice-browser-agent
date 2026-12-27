@@ -44,6 +44,7 @@ class State(TypedDict, total=False):
     calls: list[Any]             # actions Gemini asked for
     answer: str
     steps: int
+    added: str                   # what the user said while an action was waiting
     tried: dict                  # how often each action was tried in each situation
 
 
@@ -64,10 +65,19 @@ def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
     return url, controls, picture, name, hit, json.dumps({k: v for k, v in args.items() if k not in skip})
 
 
-def build_agent(brain, screen, confirm, recorder=None, show=print):
+def add_words(brain, message, task, added) -> list:
+    """Tell the brain what the user said while it was working."""
+    if hasattr(brain, "task"):  # LocalModel and ClaudeModel are told the task at every step
+        brain.task = task
+        return message if "result" in message[0] else [{**message[0], "text": task}, *message[1:]]
+    return [*message, {"type": "text", "text": f"The user just said: {added}"}]
+
+
+def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: ""):
     """confirm(explanation) -> bool is asked before the few things in approvals.py and needs_ok().
     brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask().
-    show(text) is told each action, just before it happens."""
+    show(text) is told each action, just before it happens.
+    hear() returns anything the user said since it was last called, and may raise to stop the task."""
 
     def note(state, *step):
         if recorder:
@@ -77,8 +87,12 @@ def build_agent(brain, screen, confirm, recorder=None, show=print):
         extra = {}
         if state.get("interaction_id"):
             extra["previous_interaction_id"] = state["interaction_id"]
+        message, task, added = state["message"], state["task"], state.get("added", "") or hear()
+        if added:
+            task = f"{task}\nThen the user said: {added}"
+            message = add_words(brain, message, task, added)
         with span("think") as numbers:
-            reply = brain.ask(input=state["message"], tools=TOOLS, **extra)
+            reply = brain.ask(input=message, tools=TOOLS, **extra)
             numbers.update(getattr(reply, "timing", {}))
         text = " ".join(
             block.text
@@ -90,12 +104,26 @@ def build_agent(brain, screen, confirm, recorder=None, show=print):
             "calls": [s for s in reply.steps if s.type == "function_call"],
             "answer": text,
             "steps": state.get("steps", 0) + 1,
+            "task": task, "added": "",
         }
 
     def act(state: State) -> State:
-        results, view, tried = [], state["view"], dict(state.get("tried", {}))
+        results, view, tried, added = [], state["view"], dict(state.get("tried", {})), ""
+
+        def answer(call, outcome):
+            results.append({
+                "type": "function_result", "name": call.name, "call_id": call.id,
+                "result": [
+                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome, **about(view)})},
+                    image(view["png"]),
+                ],
+            })
         for call in state["calls"]:
             args = dict(call.arguments or {})
+            added = added or hear()  # they may have changed their mind while it was thinking
+            if added:
+                answer(call, {"error": "not done, as the user just said something new", "screen_changed": False})
+                continue
             show(f"  -> {call.name}: {args.get('intent') or args.get('url') or args.get('name', '')}")
             with span("human_check"):
                 blocked = screen.human_check()
@@ -139,14 +167,8 @@ def build_agent(brain, screen, confirm, recorder=None, show=print):
                                          or difference(view["png"], new_view["png"]) > 0.001)
             note({"view": view}, call.name, args, hit, outcome)
             view = new_view
-            results.append({
-                "type": "function_result", "name": call.name, "call_id": call.id,
-                "result": [
-                    {"type": "text", "text": json.dumps({"url": screen.location(), **outcome, **about(view)})},
-                    image(view["png"]),
-                ],
-            })
-        return {"message": results, "view": view, "tried": tried}
+            answer(call, outcome)
+        return {"message": results, "view": view, "tried": tried, "added": added}
 
     def after_think(state: State):
         if not state["calls"]:
