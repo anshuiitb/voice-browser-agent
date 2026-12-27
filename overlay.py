@@ -118,7 +118,14 @@ class Overlay:
         self._root.mainloop()
         if self._ears:
             self._ears.stop()
-        self._root.destroy()
+        # However the window went away, the agent must stop too, not carry on unseen.
+        self.closed = True
+        self._heard.put(None)
+        self._answers.put(False)
+        try:
+            self._root.destroy()
+        except tk.TclError:  # already gone
+            pass
         worker.join()
 
     def _build(self):
@@ -126,6 +133,8 @@ class Overlay:
         self._root = root = open_window()
         root.withdraw()
         root.title("Voice agent")
+        # Alt+F4 while it works comes from the agent, not from you.
+        root.protocol("WM_DELETE_WINDOW", lambda: None if self._state == "working" else self._close())
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.configure(bg=BACK)
@@ -207,7 +216,7 @@ class Overlay:
         self._title.config(text=title)
         self._speak.config(text="Stop (F8)" if self._listening else "Start (F8)")
         if text is not None:
-            self._text.config(text=text if len(text) <= 260 else text[:257] + "...")
+            self._text.config(text=text if len(text) <= 700 else text[:697] + "...")
         self._fit()
 
     def _fit(self):

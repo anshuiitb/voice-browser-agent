@@ -114,6 +114,64 @@ def to_front(handle):
         user32.SetForegroundWindow(ctypes.c_void_p(handle))
 
 
+def owner_of(handle) -> int:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
+    return pid.value
+
+
+def is_mine(handle) -> bool:
+    """The agent's own small window, which it must never act on."""
+    return bool(handle) and owner_of(handle) == os.getpid()
+
+
+def window_behind_mine():
+    """The window you are looking at: the topmost one that isn't the agent's, minimised or hidden."""
+    user32.GetTopWindow.restype = user32.GetWindow.restype = ctypes.c_void_p
+    handle, hidden = user32.GetTopWindow(None), wintypes.DWORD()
+    while handle:
+        h = ctypes.c_void_p(handle)
+        if user32.IsWindowVisible(h) and not user32.IsIconic(h) and not is_mine(handle):
+            # Windows keeps some app windows "cloaked": they count as visible but aren't on the screen.
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(h, 14, ctypes.byref(hidden), 4)
+            title, tool = window_title(handle), user32.GetWindowLongW(h, -20) & 0x80
+            if title and title != "Program Manager" and not tool and not hidden.value:
+                return handle
+        handle = user32.GetWindow(h, 2)
+    return None
+
+
+class _Process(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_void_p),
+                ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
+                ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("name", wintypes.WCHAR * 260)]
+
+
+def runs_me(handle) -> bool:
+    """True for the terminal or editor the agent was started from: closing it ends the agent too."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetConsoleWindow.restype = kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    user32.GetAncestor.restype = ctypes.c_void_p
+    console = kernel32.GetConsoleWindow()
+    if console and user32.GetAncestor(ctypes.c_void_p(console), 3) == handle:
+        return True
+    snapshot, entry, parents = ctypes.c_void_p(kernel32.CreateToolhelp32Snapshot(2, 0)), _Process(), {}
+    entry.size = ctypes.sizeof(entry)
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        parents[entry.pid] = entry.parent, entry.name.lower()
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    pid, seen, wanted = os.getpid(), set(), owner_of(handle)
+    while pid in parents and pid not in seen:
+        seen.add(pid)
+        pid = parents[pid][0]
+        # A double-clicked shortcut is started by Explorer, which also owns every folder window.
+        if pid == wanted and parents.get(pid, (0, ""))[1] != "explorer.exe":
+            return True
+    return False
+
+
 class Desktop:
     def __init__(self, only=None, stay=False):
         """only: for testing, refuse to touch any window but this one.
@@ -133,12 +191,18 @@ class Desktop:
         """Move the window you spoke from out of the way, so the agent sees your apps."""
         user32.GetAsyncKeyState(STOP_KEY)  # forget earlier presses
         if self._only or self._stay:
-            return
+            return self._leave_my_window()
         self._home = user32.GetForegroundWindow()
         user32.ShowWindow(ctypes.c_void_p(self._home), 6)  # minimise
         time.sleep(0.4)
         if self._working_on and self._working_on != self._home:
             to_front(self._working_on)
+            time.sleep(0.2)
+
+    def _leave_my_window(self):
+        """If the agent's own window has the keyboard, "this window" would mean that one. Go to the one behind it."""
+        if not self._only and is_mine(user32.GetForegroundWindow()):
+            to_front(window_behind_mine())
             time.sleep(0.2)
 
     def hand_back(self):
@@ -264,6 +328,7 @@ class Desktop:
         return out.getvalue()
 
     def observe(self) -> dict:
+        self._leave_my_window()  # Windows may pick it when another window closes
         first = self.screenshot()
         time.sleep(0.4)
         png = self.screenshot()
@@ -339,6 +404,8 @@ class Desktop:
         where = window_title(front) if front else "the desktop"
         told_to_close = re.search(r"\b(clos|quit|exit|shut)", task)
         if self._closes_window(name, args):
+            if runs_me(front):
+                return f"Close {where!r}? I'm running inside it, so I would stop too"
             # "Close Notepad" is enough, but only for Notepad. "Close the news tab" never closes a window.
             words = set(re.findall(r"\w{3,}", f"{where} {program(front) if front else ''}".lower())) | {"window", "app", "it"}
             if told_to_close and not re.search(r"\btabs?\b", task) and words & set(re.findall(r"\w+", task)):
@@ -406,6 +473,8 @@ class Desktop:
                 raise Stopped("Another window came to the front, so the test stopped.")
             if name not in ("open_app", "navigate", "open_new_tab", "wait", "take_screenshot") and front != self._looked_at:
                 raise ValueError("A different window came to the front, so nothing was done. Look again.")
+            if name not in ("open_app", "navigate", "open_new_tab", "wait", "take_screenshot") and is_mine(front):
+                raise ValueError("No other window is open, so there is nothing to act on. Open an app, or tell the user.")
             closing = self._closes_window(name, args)  # you were asked about this one
             in_browser = bool(front) and program(front) in BROWSERS
             tabs = len(self._tabs()) if in_browser and name != "close_tab" else 0
@@ -431,6 +500,7 @@ class Desktop:
     def _replaced(self, closed, owner, before, wait=4) -> bool:
         end = time.time() + wait
         while True:
+            self._leave_my_window()
             front = user32.GetForegroundWindow()
             if front and front != closed and (program(front) == owner or front not in before and front in apps._windows()):
                 return True
@@ -551,7 +621,9 @@ class Desktop:
                 raise ValueError("That is a password box. The user must type it themselves.")
             if a.get("replace"):
                 self._press("ctrl+a")
-            self._keyboard.type(a["text"])
+            for i in range(0, len(a["text"]), 40):  # a long text takes a while, so F9 must work during it
+                self._check_stop()
+                self._keyboard.type(a["text"][i:i + 40])
             if a.get("press_enter"):
                 self._press("enter")
         elif name == "press_key":

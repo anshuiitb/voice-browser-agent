@@ -16,6 +16,8 @@ def screen(monkeypatch):
         "GetAsyncKeyState": staticmethod(lambda _: front.get("stop", 0))}))
     monkeypatch.setattr(desktop, "program", lambda _: front["program"])
     monkeypatch.setattr(desktop, "window_title", lambda _: "Chat with Sam")
+    monkeypatch.setattr(desktop, "is_mine", lambda h: h == 99)
+    monkeypatch.setattr(desktop, "runs_me", lambda h: h == 50)
     monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
     d._mouse = type("M", (), {"position": (500, 500)})()
     d._keyboard = type("K", (), {"type": lambda _, t: d.did.append(t), "press": lambda _, k: d.did.append(k),
@@ -258,3 +260,31 @@ def test_still_stops_if_a_window_closes_and_another_app_is_behind_it(windows):
 def test_still_stops_if_a_tab_closes_by_accident(windows):
     with pytest.raises(Stopped, match="A tab closed"):
         windows.do("click", lambda: windows.all.update({1: ("msedge", 4)}))
+
+
+def test_this_window_never_means_the_agents_own(screen, monkeypatch):
+    screen.front["window"] = 99
+    monkeypatch.setattr(desktop, "window_behind_mine", lambda: 7)
+    monkeypatch.setattr(desktop, "to_front", lambda h: screen.front.update(window=h))
+    screen._stay = True
+    screen.take_over()
+    assert screen.front["window"] == 7
+
+
+def test_nothing_is_pressed_if_only_its_own_window_is_open(screen):
+    screen.front["window"] = screen._looked_at = 99
+    assert "No other window" in screen.execute("press_key", {"key": "alt+f4"})["error"] and not screen.did
+
+
+def test_asks_before_closing_the_window_it_runs_in(screen):
+    screen.front["window"] = 50
+    assert "I would stop too" in screen.needs_ok("press_key", {"key": "alt+f4", "task": "close this window"})
+    screen.front["window"] = 1
+    assert not screen.needs_ok("press_key", {"key": "alt+f4", "task": "close this window"})
+
+
+def test_f9_works_while_typing_a_long_text(screen):
+    screen._keyboard.type = lambda t: (screen.did.append(t), screen.front.update(stop=1))
+    with pytest.raises(Stopped):
+        screen.execute("type", {"text": "a" * 400})
+    assert screen.did == ["a" * 40]

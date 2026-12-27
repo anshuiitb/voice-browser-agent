@@ -3,6 +3,7 @@ import json
 import pytest
 
 import claude_model
+from local_model import schema_for
 import main
 from claude_model import ClaudeModel, Conversation, problem_with
 from local_model import DESKTOP_PROMPT, schema_for
@@ -58,8 +59,8 @@ def test_bad_answer_gets_one_more_chance_and_is_never_pressed():
     m, started = claude({**CLICK, "control": 99}, {"result": "```json\n" + json.dumps(CLICK) + "\n```"})
     assert m.ask(input=START).steps[0].arguments["x"] == 30
     assert '"control"' in started[0].sent[1][0]["text"]
-    with pytest.raises(RuntimeError, match="unusable"):
-        claude({"result": "I can't help"}, {"result": "no"})[0].ask(input=START)
+    with pytest.raises(RuntimeError, match="couldn.t be used"):
+        claude(*[{"result": "no"}] * 3)[0].ask(input=START)
 
 
 @pytest.mark.parametrize("change", [
@@ -171,3 +172,24 @@ def test_forgets_after_a_while(monkeypatch):
     monkeypatch.setattr(claude_model, "FORGET_AFTER", -1)
     m.ask(input=START)
     assert "Before this task" not in started[1].sent[0][1]["text"]
+
+
+@pytest.mark.parametrize("url, typed", [
+    ("https://www.youtube.com/@veritasium", "https://www.youtube.com/@veritasium"),
+    ("https://www.google.com/maps/search/coffee,+Delhi", "https://www.google.com/maps/search/coffee,+Delhi"),
+    ("https://en.wikipedia.org/wiki/C++_(language)", "https://en.wikipedia.org/wiki/C++_(language)"),
+    ("youtube.com/results?search_query=arijit singh", "https://youtube.com/results?search_query=arijit%20singh")])
+def test_real_addresses_are_accepted(url, typed):
+    assert act(action="navigate", url=url) == ("navigate", {"intent": "x", "url": typed})
+
+
+@pytest.mark.parametrize("url", ["file:///C:/secret.txt", "javascript://alert(1)", "https://", ""])
+def test_other_addresses_are_still_refused(url):
+    good = {"intent": "x", "sensitive": False, "action": "navigate"}
+    assert claude_model.problem_with(claude_model.tidy({**good, "url": url}), schema_for([]))
+
+
+def test_long_answers_and_extra_words_are_fine():
+    long = {**DONE, "text": "It shows a video. " * 60}
+    assert claude_model.problem_with(claude_model.tidy(long), schema_for([])) == ""
+    assert claude_model.first_object('Sure: {"a": "x\ny"} and then {"b": 2}') == {"a": "x\ny"}

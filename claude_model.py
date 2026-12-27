@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 
 from PIL import Image
 
@@ -114,6 +115,31 @@ def fits(rule, value, numbers) -> bool:
     return type(value) in ((int,) if kind == "whole" else (int, float)) and rule["from"] <= value <= rule["to"]
 
 
+# The limits in local_model.py keep a small model from rambling. Claude needs room for real answers and addresses.
+LONGEST = {"text": 5000, "url": 2000}
+
+
+def first_object(text):
+    """The first JSON object in a reply, whatever is written around it."""
+    return json.JSONDecoder(strict=False).raw_decode(text, text.index("{"))[0]
+
+
+def tidy(action):
+    """Put harmless slips right, so they don't cost another question."""
+    if not isinstance(action, dict):
+        return action
+    action = dict(action)
+    if isinstance(action.get("intent"), str):
+        action["intent"] = action["intent"][:250]
+    if isinstance(action.get("control"), str) and action["control"].strip().isdigit():
+        action["control"] = int(action["control"])
+    if isinstance(action.get("url"), str) and action["url"].strip():
+        url = action["url"].strip()
+        url = url if "://" in url else "https://" + url
+        action["url"] = quote(url, safe="%/:?#[]@!$&'()*+,;=~-._")  # spaces and other alphabets
+    return action
+
+
 def problem_with(action, schema) -> str:
     """Ollama can't produce a wrong answer shape, but Claude can, so check it before anything is pressed."""
     if not isinstance(action, dict):
@@ -129,7 +155,9 @@ def problem_with(action, schema) -> str:
         rule, value = shape[field], action.get(field)
         kind = {"string": str, "integer": int, "boolean": bool}[rule["type"]]
         good = type(value) is kind and ("enum" not in rule or value in rule["enum"])
-        if good and kind is str:
+        if good and field in LONGEST:
+            good = 0 < len(value) <= LONGEST[field] and (field != "url" or re.match(r"https?://[^/\s]", value) is not None)
+        elif good and kind is str:
             good = rule.get("minLength", 0) <= len(value) <= rule.get("maxLength", 250)
             good = good and re.search(rule.get("pattern", ""), value) is not None
         elif good and kind is int and "minimum" in rule:
@@ -235,7 +263,7 @@ class ClaudeModel(LocalModel):
         self._last_time = time.monotonic()
         self._current[0] = self.task  # with anything added along the way
         if action["action"] == "done":
-            self._current[1] = action["text"]
+            self._current[1] = action["text"][:300]
         return super()._as_reply(action, controls)
 
     def close(self):
@@ -265,7 +293,7 @@ class ClaudeModel(LocalModel):
         content = [{"type": "image", "source": {"type": "base64", "media_type": kind, "data": picture}},
                    {"type": "text", "text": f"The screenshot is {size[0]} pixels wide and {size[1]} high.\n{question}"}]
         self._used, self.timing = True, {"read_tokens": 0, "write_tokens": 0}
-        for _ in range(2):
+        for _ in range(3):
             reply = self._talk.ask(content)
             text = str(reply.get("result") or "")
             if reply.get("is_error"):
@@ -277,11 +305,12 @@ class ClaudeModel(LocalModel):
                 "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             self.timing["write_tokens"] += usage.get("output_tokens") or 0
             try:
-                action = to_scale(json.loads(text[text.index("{"):text.rindex("}") + 1]), size)
+                action = to_scale(tidy(first_object(text)), size)
                 wrong = problem_with(action, schema)
             except ValueError:
                 wrong = "it isn't a JSON object"
             if not wrong:
                 return action
+            print(f"  [that answer can't be used: {wrong}]", flush=True)
             content = [{"type": "text", "text": f"That answer can't be used: {wrong}. Reply again with one JSON object."}]
-        raise RuntimeError("Claude gave an unusable answer. Try rewording the task.")
+        raise RuntimeError(f"Claude's answers couldn't be used, even after asking again: {wrong}.")

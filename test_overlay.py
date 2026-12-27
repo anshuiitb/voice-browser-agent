@@ -124,3 +124,31 @@ def test_a_brief_failure_to_open_is_retried(monkeypatch):
         return result
     monkeypatch.setattr(overlay.tk, "Tk", opens)
     assert overlay.open_window() == "window"
+
+
+def alt_f4(window):
+    user32.PostMessageW(window._handle, 0x10, 0, 0)
+    time.sleep(0.3)
+
+
+def test_the_agent_cannot_close_its_own_window(window):
+    def work():
+        window.say("Close this window", "working")
+        time.sleep(0.2)
+        alt_f4(window)
+        assert not window.closed and window.hear() == ""
+        window.say("Done")
+        time.sleep(0.2)
+        alt_f4(window)  # when it isn't working, that was you
+        assert window.closed
+    run(window, work)
+
+
+def test_if_the_window_vanishes_the_agent_stops_without_a_crash(window):
+    def work():
+        window.say("Working", "working")
+        window._root.after(0, window._root.destroy)
+        time.sleep(0.5)
+        with pytest.raises(Stopped):
+            window.hear()
+    run(window, work)
