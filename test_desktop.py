@@ -287,7 +287,7 @@ def test_f9_works_while_typing_a_long_text(screen):
     screen._keyboard.type = lambda t: (screen.did.append(t), screen.front.update(stop=1))
     with pytest.raises(Stopped):
         screen.execute("type", {"text": "a" * 400})
-    assert screen.did == ["a" * 40]
+    assert screen.did == ["a"]
 
 
 def test_blender_scripts_only_run_in_blender_and_ask_before_deleting(screen):
@@ -314,7 +314,7 @@ def test_capitals_are_real_keys_in_apps_that_draw_themselves(screen, monkeypatch
     monkeypatch.setattr(desktop.user32, "VkKeyScanW", staticmethod(lambda c: 0x100 | ord(c.value) if c.value.isupper() else ord(c.value)), raising=False)
     screen._keyboard.pressed, screen._keyboard.tap = pressed, lambda key: screen.did.append(key.vk)
     screen.execute("type", {"text": "a4B"})
-    assert screen.did[-1:] == ["a4B"] if direct else screen.did[-5:] == ["a", "4", "shift down", 0x42, "shift up"]
+    assert screen.did[-3:] == ["a", "4", "B"] if direct else screen.did[-5:] == ["a", "4", "shift down", 0x42, "shift up"]
 
 
 @pytest.mark.parametrize("arrives, corrected", [(True, 0), (False, 1)])
@@ -332,3 +332,26 @@ def test_the_mouse_really_moves_and_ends_up_exactly_there(monkeypatch, arrives, 
     monkeypatch.setattr(desktop.Controller, "_position_set", lambda _, p: placed.append(p))
     desktop.Mouse().position = (-300, 777)  # on a monitor to the left
     assert len(moves) == 1 and moves[0][0] == 0xC001 and len(placed) == corrected
+
+
+def test_long_text_is_pasted_as_fast_typing_mixes_up_letters(screen, monkeypatch):
+    from contextlib import contextmanager
+    pasted = []
+
+    @contextmanager
+    def holding(text):
+        pasted.append(text)
+        yield
+    monkeypatch.setattr(desktop.clipboard, "holding", holding)
+    monkeypatch.setattr(screen, "_press", lambda key: screen.did.append(key))
+    screen.front["box"] = {"kind": 50030, "name": "Text editor", "password": False}
+    shopping = "Milk\nEggs"
+    screen.execute("type", {"text": shopping})
+    assert pasted == [shopping] and screen.did == ["ctrl+v"]
+    screen.execute("type", {"text": shopping})  # asked again: this box may not take pasted text
+    assert pasted == [shopping] and "".join(screen.did[1:]) == shopping
+    screen.did.clear()
+    screen.execute("type", {"text": "cats"})
+    screen.front["box"] = {"kind": 50026, "name": "", "password": False}  # not a real text box
+    screen.execute("type", {"text": "x" * 30})
+    assert pasted == [shopping] and "".join(screen.did) == "cats" + "x" * 30

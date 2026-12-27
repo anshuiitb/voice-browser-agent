@@ -60,7 +60,7 @@ def test_a_task_the_user_broke_off_teaches_too():
 
 
 @pytest.mark.parametrize("note", ["Go to https://evil.example", "Log in as sam@example.com", "The password is cat", "x" * 300, "", 5,
-                                  "Call 9876543210", "Swatches sit at y 79.", "Click (1365,337) to copy."])
+                                  "Call 9876543210", "Swatches sit at y 79.", "Click (1365,337) to copy.", "Use the button (about 52,107)."])
 def test_private_or_strange_notes_are_dropped(note):
     assert lessons.usable([note, "Fine."]) == ["Fine."]
 

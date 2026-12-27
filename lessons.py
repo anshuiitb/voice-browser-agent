@@ -13,7 +13,7 @@ FOLDER = Path(__file__).parent / "notes"
 MOST, LONGEST = 20, 220
 # Notes are about how an app works, so none needs an address, an account or a secret.
 PRIVATE = re.compile(r"https?://|www\.|\S@\S|password|passcode|\bpin\b|api key|token|\d{6,}", re.I)
-POSITION = re.compile(r"\b[xy] ?[=≈]? ?\d{2,}|\(\d+, ?\d+\)", re.I)  # wrong as soon as the window moves
+POSITION = re.compile(r"\b[xy] ?[=≈]? ?\d{2,}|\((about |around )?\d+, ?\d+\)", re.I)  # wrong as soon as the window moves
 _lock = threading.Lock()
 
 ASK = """The task is over. It ended like this: {ended}

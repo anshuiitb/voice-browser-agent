@@ -43,6 +43,8 @@ TEXT, DOCUMENT, TAB, WINDOW, PANE = 50020, 50030, 50019, 50032, 50033
 BROWSER_TAB = "browser tab"
 PROPERTIES = {"kind": 30003, "name": 30005, "box": 30001, "offscreen": 30022, "enabled": 30010, "password": 30019,
               "toggle": 30086, "selected": 30079, "expanded": 30070, "value": 30045}
+TEXT_BOXES = (50004, 50030)  # a text field, and a document such as Notepad's
+TYPE_UP_TO = 20  # letters. Longer text is pasted, as even slow typing sometimes loses a letter
 BROWSERS = ("msedge", "chrome", "brave", "firefox")
 # Anything typed here can change the computer itself.
 POWERFUL = ("windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty", "regedit", "mmc", "code")
@@ -191,6 +193,7 @@ class Desktop:
         """only: for testing, refuse to touch any window but this one.
         stay: leave the windows as they are, instead of minimising the one you spoke from."""
         self._only, self._stay = only, stay
+        self._pasted = ""
         self._mouse, self._keyboard = Mouse(), Keyboard()
         self._uia = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
         self._want = self._uia.CreateCacheRequest()
@@ -552,7 +555,7 @@ class Desktop:
     def _type_with_shift(self, text: str):
         """Capitals and signs like _ are normally sent as text instead of keys, which apps that draw themselves ignore."""
         for letter in text:
-            found = user32.VkKeyScanW(ctypes.c_wchar(letter)) & 0xFFFF
+            found = user32.VkKeyScanW(ctypes.c_wchar(letter)) & 0xFFFF if letter <= "\uffff" else 0  # not an emoji
             if found >> 8 != 1:  # it needs no Shift, or this keyboard can't type it with Shift alone
                 self._keyboard.type(letter)
                 continue
@@ -725,10 +728,18 @@ class Desktop:
             draws_itself = bool(box) and box.get("kind") in (WINDOW, PANE)
             if a.get("replace") and not draws_itself:
                 self._press("ctrl+a")
-            for i in range(0, len(a["text"]), 40):  # a long text takes a while, so F9 must work during it
-                self._check_stop()
-                part = a["text"][i:i + 40]
-                self._type_with_shift(part) if draws_itself else self._keyboard.type(part)
+            text = a["text"]
+            if box and box.get("kind") in TEXT_BOXES and (len(text) > TYPE_UP_TO or "\n" in text) and text != self._pasted:
+                self._pasted = text  # if it's asked for again, pasting didn't work here, so then it's typed
+                with clipboard.holding(text):
+                    self._press("ctrl+v")
+                    time.sleep(0.3)
+            else:
+                self._pasted = ""
+                for letter in text:
+                    self._check_stop()  # a long text takes a while, so F9 must work during it
+                    self._type_with_shift(letter) if draws_itself else self._keyboard.type(letter)
+                    time.sleep(0.01)  # Notepad loses or mixes up letters that come faster
             if a.get("press_enter"):
                 self._press("enter")
         elif name == "press_key":
