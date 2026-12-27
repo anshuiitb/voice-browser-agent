@@ -23,6 +23,8 @@ from pynput.mouse import Button
 from pynput.mouse import Controller as Mouse
 
 import apps
+import blender
+import clipboard
 from browser import HUMAN_CHECK_TEXT, Browser, difference
 
 user32 = ctypes.windll.user32
@@ -416,6 +418,9 @@ class Desktop:
             if told_to_close and not re.search(r"\btabs?\b", task) and words & set(re.findall(r"\w+", task)):
                 return ""
             return f"Close the WHOLE window {where!r}"
+        if name == "blender" and not blender.check(args["code"]) and blender.deletes(args["code"]) and not re.search(
+                r"delet|remov|eras|clear|get rid|replac|start (over|again)|empty", task):
+            return "Delete things from your Blender scene"
         if name == "close_tab" and not told_to_close:
             return f"Close the tab {args.get('tab', '')!r}"
         keys = str(args.get("key") or "+".join(args.get("keys", []))).lower().replace(" ", "")
@@ -591,6 +596,50 @@ class Desktop:
             finally:
                 self._mouse.release(button)
 
+    def _blender(self, code) -> dict:
+        """Turn the editor in the middle of the window into a Python console, run the script, and turn it back."""
+        front = user32.GetForegroundWindow()
+        if program(front) != "blender":
+            raise ValueError("Blender isn't the window in front. Open it first.")
+        wrong = blender.check(code)
+        if wrong:
+            raise ValueError(f"The script was not run: {wrong}. It may only build and change things in the scene.")
+        line, answer = blender.prepare(code)
+        box = wintypes.RECT()
+        user32.GetWindowRect(ctypes.c_void_p(front), ctypes.byref(box))
+        self._mouse.position = (box.left + (box.right - box.left) * 2 // 5, box.top + (box.bottom - box.top) * 9 // 20)
+        time.sleep(0.15)
+        for _ in range(2):  # Blender's welcome screen can swallow the first try
+            self._press("shift+f4")
+            time.sleep(0.5)
+            with clipboard.holding(line):  # pasted, as typed letters would be shortcuts if the console didn't open
+                self._press("ctrl+v")
+                time.sleep(0.3)
+            self._press("enter")
+            result = self._blender_result(front, answer)
+            if result:
+                if "error" in result:
+                    raise ValueError(f"The script failed, so nothing was added. {result['error']}")
+                return {"note": blender.summary(result)}
+            self._press("shift+f5")  # back to the 3D view
+            time.sleep(0.5)
+        raise ValueError("Blender didn't run the script. Close any pop-up in it, then try again.")
+
+    def _blender_result(self, window, answer, wait=60):
+        """None if the script never started. While one is running, Blender's window doesn't respond."""
+        started = quiet_since = time.time()
+        while time.time() - started < wait:
+            self._pause(0.2)
+            result = blender.read(answer)
+            if result:
+                time.sleep(0.5)  # let it draw the result
+                return result
+            if user32.IsHungAppWindow(ctypes.c_void_p(window)):
+                quiet_since = time.time()
+            elif time.time() - quiet_since > 6:
+                return None
+        raise ValueError("The script is taking more than a minute. Look at Blender before doing more.")
+
     def _go_to(self, url, new_tab):
         url = Browser._web_address(url)
         front = user32.GetForegroundWindow()
@@ -616,6 +665,8 @@ class Desktop:
             return result
         if name == "close_tab":
             return self._close_tab(a)
+        if name == "blender":
+            return self._blender(a["code"])
         if name in ("navigate", "open_new_tab"):
             return self._go_to(a["url"], new_tab=name == "open_new_tab")
         if name in ("click", "double_click", "triple_click", "right_click", "middle_click"):

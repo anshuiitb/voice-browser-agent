@@ -48,7 +48,20 @@ MORE = {
     "press_key": {"times": {"kind": "whole", "from": 1, "to": 50, "optional": True}},
     "scroll": {"at": {**PLACE, "optional": True}, "amount": {"kind": "whole", "from": 1, "to": 30, "optional": True}},
     "type": {"keep": {"kind": "yes/no", "optional": True}},
+    "blender": {"code": {"kind": "code"}},
 }
+BLENDER = """
+In Blender, never build by clicking. When its window is in front, use the action blender: "code", a Python script (bpy) that runs inside it.
+- Put the whole thing in one script, with loops and small helper functions. If the user wants a character or an object, make it
+  recognisable and good looking: many parts, sensible proportions, bevels, smooth shading and several colours.
+- Set each colour as the material's diffuse_color as well as its Principled BSDF "Base Color", so it shows in the normal view.
+- Make the front face -Y, which is Blender's front, and stand things on the floor at z = 0.
+- Give parts clear names, and put them in a new collection or under one empty, so they are easy to move.
+- Keep what is already in the scene. Build beside it if it is in the way. Remove things only if the user asked.
+- Only bpy, math, random, mathutils and bmesh can be imported. Files, the internet, bpy.ops.wm and operators for a particular
+  editor (view3d, uv, node) don't work. Afterwards the view moves to what you made.
+- Then check the screenshot. If something looks wrong, such as parts floating or hidden, fix it with another script. Then use done.
+"""
 MAX_NEXT = 5
 REMEMBER, FORGET_AFTER = 6, 15 * 60  # tasks, and seconds without a new one
 HOW = """
@@ -122,6 +135,8 @@ def fits(rule, value, numbers) -> bool:
         return isinstance(value, list) and 2 <= len(value) <= 60 and all(is_place(v, numbers) for v in value)
     if kind == "text":
         return isinstance(value, str) and re.search(rule["pattern"], value) is not None
+    if kind == "code":
+        return isinstance(value, str) and 0 < len(value) <= 12000
     if kind == "yes/no":
         return type(value) is bool
     return type(value) in ((int,) if kind == "whole" else (int, float)) and rule["from"] <= value <= rule["to"]
@@ -145,6 +160,8 @@ def tidy(action):
         action["intent"] = action["intent"][:250]
     if isinstance(action.get("control"), str) and action["control"].strip().isdigit():
         action["control"] = int(action["control"])
+    if action.get("action") == "blender":
+        action.setdefault("sensitive", False)  # blender.py decides what needs asking
     if action.get("action") == "type":
         action.setdefault("press_enter", False)
     if action.get("action") == "click" and any(action.get(f) for f in ("hold", "button", "clicks", "seconds")):
@@ -196,7 +213,7 @@ def usable(later, schema, size) -> list:
         action = to_scale(tidy(action), size)
         if isinstance(action, dict) and action.get("action") == "done":
             action = {"intent": "Finish", "sensitive": False, **action}
-        if problem_with(action, schema) or action["action"] in ("wait", "hover"):
+        if problem_with(action, schema) or action["action"] in ("wait", "hover", "blender"):
             break
         good.append(action)
         if action["action"] == "done":
@@ -267,7 +284,7 @@ class ClaudeModel(LocalModel):
         super().__init__(model or os.getenv("CLAUDE_MODEL") or MODEL, desktop=desktop)
         self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot").replace(
             "Reply with the single next action as one", "Reply with the next action as one")
-        self._start = lambda: start(self.model, self._prompt + HOW + EXTRA)
+        self._start = lambda: start(self.model, self._prompt + HOW + (BLENDER if desktop else "") + EXTRA)
         self._earlier, self._last_time = [], 0.0  # [what you said, how it ended], kept only while the agent runs
         self._talk, self._used = self._start(), False  # started early, so the first answer is quick
 

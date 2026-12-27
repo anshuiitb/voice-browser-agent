@@ -63,8 +63,10 @@ def about(view: dict) -> dict:
 def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
     """The same value again means the same action on a screen that looks the same."""
     controls = tuple((c["name"], c["state"]) for c in view["controls"])
-    picture = "" if view["moving"] else hashlib.sha256(view["png"]).hexdigest()
-    skip = ("intent", "safety_decision", "control") + (("x", "y") if hit else ())
+    # Apps that draw their own window, such as Blender and games, list no controls and are one big "area" to Windows.
+    # There the picture is the only sign of progress, and where you click matters.
+    picture = "" if view["moving"] and controls else hashlib.sha256(view["png"]).hexdigest()
+    skip = ("intent", "safety_decision", "control") + (("x", "y") if hit and not hit.startswith(("area", "unknown")) else ())
     return url, controls, picture, name, hit, json.dumps({k: v for k, v in args.items() if k not in skip})
 
 

@@ -331,6 +331,8 @@ class LocalModel:
         if "error" in result:
             return f" -> FAILED: {result['error']}"
         text = " -> done"
+        if "note" in result:
+            text += f". {result['note']}"
         if "window_closed" in result:
             text += f". {result['window_closed']}"
         if "opened_app" in result:
@@ -405,6 +407,6 @@ class LocalModel:
         if name == "scroll":
             args.update(x=500, y=500, magnitude_in_pixels=600)
         args.update(self._more(name, action, controls))
-        self.history.append(f"{name} {json.dumps({k: v for k, v in args.items() if k not in ('x', 'y')})}")
+        self.history.append(f"{name} {json.dumps({k: v[:300] if isinstance(v, str) else v for k, v in args.items() if k not in ('x', 'y')})}")
         step = SimpleNamespace(type="function_call", id=uuid4().hex, name=name, arguments=args)
         return SimpleNamespace(id=uuid4().hex, steps=[step])

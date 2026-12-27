@@ -12,7 +12,7 @@ SERIOUS = [(re.compile(rf"\b({button})\b", re.I), re.compile(rf"\b({said})", re.
      # "email mom" asks to send something, but "read my newest email" doesn't.
      r"send\b|publish|respond|write|share\b|submit|say\b|tell (?!me\b|us\b)|"
      r"(^|(and|then|please|you|to|just|also) )(e-?mail|mail|text|message|post|reply|comment)\b"),
-    ("delete|remove|erase|empty|don.?t save|discard|overwrite",
+    ("delete|remove|erase|empty (?=(the |your |my )?(recycle|trash|bin|basket|cart|folder))|don.?t save|discard|overwrite",
      r"delet|remov|eras|empty|clear|clean|get rid|discard|overwrit|don.?t save|without saving"),
     ("install|uninstall", r"install|uninstall|set ?up|get rid|remov"),
     ("deactivate|shut ?down|restart|format", r"deactivat|shut|turn off|restart|reboot|format"),

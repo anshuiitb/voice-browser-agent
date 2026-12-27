@@ -61,6 +61,10 @@ hold, dragging (files, sliders, chess pieces, selecting, drawing), scrolling eve
 shortcuts. The local model only clicks, types, scrolls and presses keys, as more choices confuse it.
 It acts on one screenshot at a time, so fast games are beyond it.
 
+**Blender:** say "open Blender and make a robot". Claude writes a short modelling script and runs it in your open Blender
+window, instead of clicking hundreds of times. Ctrl+Z undoes it. The script can only model: `blender.py` refuses anything
+that touches files, the internet or settings, and it asks before deleting things from your scene.
+
 ## The separate browser
 
 `uv run python main.py --browser` keeps the agent inside its own browser window, away from your apps.
@@ -168,6 +172,7 @@ It asks first only before things that can't be undone:
 
 - buying or paying, always
 - sending, posting, deleting, discarding, installing or restarting, unless you said to do it
+- deleting things from your Blender scene, unless you said to
 - dragging something into the bin, unless you said to delete it
 - closing a whole window you didn't name, or a tab when you didn't ask to close anything
 - pressing Enter in a terminal or code editor, the Delete key, or Win+R and Win+X

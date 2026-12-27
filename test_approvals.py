@@ -33,3 +33,9 @@ def test_dragging_into_the_bin_asks(onto, task, asks):
 def test_opening_a_right_click_menu_does_not_ask():
     assert not why_ask("mouse_click", {"button": "right"}, "button: Delete", "x")
     assert why_ask("mouse_click", {"clicks": 2}, "button: Delete", "x")
+
+
+def test_an_empty_area_is_not_emptying_something():
+    click = {"intent": "Close the welcome screen by clicking an empty area of the view"}
+    assert not why_ask("click", click, "area: Blender", "make a robot")
+    assert why_ask("click", {}, "button: Empty Recycle Bin", "tidy up") and not why_ask("click", {}, "button: Empty Recycle Bin", "empty the bin")

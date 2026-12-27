@@ -301,3 +301,16 @@ def test_something_said_during_a_plan_stops_the_rest(screen):
 def test_shortcuts_can_be_written_the_usual_way():
     from browser import key
     assert key("ctrl+End") == "Control+End" and key("Escape") == "Escape" and key("+") == "+" and key("shift+a") == "Shift+a"
+
+
+def test_clicks_in_different_places_are_not_repeats_in_apps_that_draw_themselves():
+    from agent import situation
+    blank = {"controls": [], "moving": True, "png": b"1"}
+    listed = {**blank, "controls": [{"name": "Play", "state": ""}]}
+
+    def same(view_a, a, view_b, b, hit):
+        return situation(view_a, "w", "click", a, hit) == situation(view_b, "w", "click", b, hit)
+    here, there = {"x": 100, "y": 200}, {"x": 700, "y": 600}
+    assert not same(blank, here, blank, there, "area: Blender") and same(blank, here, blank, here, "area: Blender")
+    assert not same(blank, here, {**blank, "png": b"2"}, here, "area: Blender")  # something changed, so it isn't stuck
+    assert same(listed, here, {**listed, "png": b"2"}, there, "button: Play")  # still caught for real controls

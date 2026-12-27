@@ -288,3 +288,13 @@ def test_f9_works_while_typing_a_long_text(screen):
     with pytest.raises(Stopped):
         screen.execute("type", {"text": "a" * 400})
     assert screen.did == ["a" * 40]
+
+
+def test_blender_scripts_only_run_in_blender_and_ask_before_deleting(screen):
+    build, delete = "import bpy", "import bpy\nbpy.ops.object.delete()"
+    assert "isn't the window in front" in screen.execute("blender", {"code": build})["error"]
+    screen.front["program"] = "blender"
+    assert "not run" in screen.execute("blender", {"code": "import os"})["error"] and not screen.did
+    assert not screen.needs_ok("blender", {"code": build, "task": "make a robot"})
+    assert screen.needs_ok("blender", {"code": delete, "task": "make a robot"})
+    assert not screen.needs_ok("blender", {"code": delete, "task": "delete the cube and make a robot"})
