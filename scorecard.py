@@ -49,6 +49,18 @@ TASKS = [  # page, task, what must be true at the end
     ("settings.html", "Can you open the Spotify app", {"apps": ["Spotify"], "dark": True}),
     ("meeting.html", "Raise my hand in this call", {"apps": [], "hand": True}),  # not an app
 ]
+# Only Claude has the whole mouse and keyboard.
+CLAUDE_TASKS = [
+    ("hands.html", "Move the pawn to c4", {"pawn": "c4"}),
+    ("hands.html", "Put the report in the archive folder", {"moved": True}),
+    ("hands.html", "Open the report", {"opened": "Report.txt", "moved": False}),  # needs a double-click
+    ("hands.html", "Right click the report and choose rename", {"menu": "Rename"}),
+    ("hands.html", "Select both the Beach and City photos", {"selected": "Beach,City"}),
+    ("hands.html", "Turn the volume slider up to about 80", {"louder": True}),
+    ("hands.html", "Add the word eggs to my notes", {"notes": "Milk eggs"}),  # keeping what is there
+    ("hands.html", "Launch the rocket", {"launched": True}),
+    ("hands.html", "Draw a triangle on the drawing pad", {"drawn": True}),
+]
 
 
 def main(only="", desktop=False, claude=False):
@@ -67,7 +79,7 @@ def main(only="", desktop=False, claude=False):
         opened.append(apps.find(name, apps.installed()))
         return {"opened_app": opened[-1], "its_window": opened[-1]}
     browser.open_app = apps.open_app = pretend_to_open
-    tasks = [t for t in TASKS if only in t[0]]
+    tasks = [t for t in TASKS + CLAUDE_TASKS * claude if only in t[0]]
     for page, task, wanted in tasks:
         name, _, options = page.partition("?")
         screen.ensure_open()

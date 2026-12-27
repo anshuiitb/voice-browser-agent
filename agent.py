@@ -131,6 +131,8 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
                 note(state, call.name, args, "", {"error": "stopped at a human check"})
                 return {"calls": [], "answer": HUMAN_CHECK_MESSAGE}
             hit = screen.what_is_at(args)
+            if call.name == "drag":
+                args["onto"] = screen.what_is_at(dict(zip("xy", args["path"][-1])))
             now = situation(view, screen.location(), call.name, args, hit)
             tried[now] = tried.get(now, 0) + 1
             limit = MAX_WAITS if call.name in ("wait", "take_screenshot") else MAX_REPEATS

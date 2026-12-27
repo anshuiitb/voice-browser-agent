@@ -138,3 +138,70 @@ def test_tabs_are_found_even_if_a_stale_page_covers_them(screen, monkeypatch):
                               e(50019, "Weather - Memory usage - 20 MB", (100, 10, 200, 30)), e(50000, "Play", (50, 500, 20, 20))])
     tab = next(c for c in found if c["kind"] == "browser tab")
     assert tab["name"] == "Weather" and tab["x"] == 114  # aimed at the left edge, away from its X
+
+
+class Recorder:
+    """Stands in for the mouse and keyboard, so tests never move the real ones."""
+    def __init__(self, did):
+        object.__setattr__(self, "did", did)
+
+    def __setattr__(self, name, value):
+        self.did.append(("move", value))
+
+    @property
+    def position(self):
+        return 500, 500
+
+    def __getattr__(self, name):
+        return lambda *a: self.did.append((name, *a))
+
+
+@pytest.fixture
+def hands(monkeypatch):
+    d = desktop.Desktop.__new__(desktop.Desktop)
+    d.did, d._size = [], (1000, 1000)
+    d._mouse, d._keyboard = Recorder(d.did), Recorder(d.did)
+    monkeypatch.setattr(desktop.user32, "GetAsyncKeyState", staticmethod(lambda _: 0), raising=False)
+    return d
+
+
+def test_drag_presses_moves_and_lets_go(hands):
+    hands._run("drag", {"path": [[100, 100], [300, 100], [300, 400]], "hold": "shift", "seconds": 0.1})
+    did = hands.did
+    assert did[:3] == [("press", Key.shift), ("move", (100, 100)), ("press", desktop.Button.left)]
+    assert did[-2:] == [("release", desktop.Button.left), ("release", Key.shift)]
+    moves = [d[1] for d in did if d[0] == "move"]
+    assert (300, 100) in moves and moves[-1] == (300, 400) and len(moves) > 20
+
+
+def test_stopping_a_drag_cancels_it_and_lets_go(hands, monkeypatch):
+    checks = iter([None] * 3)
+
+    def check():
+        if next(checks, "stop") == "stop":
+            raise Stopped("F9")
+    monkeypatch.setattr(hands, "_check_stop", check)
+    with pytest.raises(Stopped):
+        hands._run("drag", {"path": [[100, 100], [900, 900]], "hold": "ctrl"})
+    assert ("press", Key.esc) in hands.did and hands.did[-2:] == [("release", desktop.Button.left), ("release", Key.ctrl)]
+
+
+def test_other_clicks_and_keys(hands):
+    hands._run("mouse_click", {"x": 10, "y": 20, "button": "right"})
+    hands._run("mouse_click", {"x": 10, "y": 20, "clicks": 2, "hold": "ctrl+shift"})
+    assert ("click", desktop.Button.right, 1) in hands.did and ("click", desktop.Button.left, 2) in hands.did
+    assert hands.did[-1] == ("release", Key.ctrl)
+    hands.did.clear()
+    hands._run("press_key", {"key": "down", "times": 3})
+    assert hands.did.count(("press", Key.down)) == 3
+    hands.did.clear()
+    hands._run("hold_key", {"key": "w", "seconds": 0.05})
+    assert hands.did == [("press", "w"), ("release", "w")]
+    hands._run("scroll", {"x": 1, "y": 1, "direction": "right", "amount": 2})
+    assert hands.did[-1] == ("scroll", 2, 0)
+
+
+def test_holding_a_key_has_the_same_limits_as_pressing_it(screen, monkeypatch):
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+    screen.front["program"] = "windowsterminal"
+    assert screen.needs_ok("hold_key", {"key": "enter", "seconds": 0.1}) and screen.needs_ok("hold_key", {"key": "win+r"})

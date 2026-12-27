@@ -9,6 +9,7 @@ import ctypes
 import ctypes.wintypes
 import queue
 import threading
+import time
 import tkinter as tk
 
 import comtypes
@@ -25,6 +26,17 @@ LOOKS = {  # state -> (dot colour, title)
     "working": ("#5b9cf5", "Working"), "asking": ("#e0b341", "Is this OK?")}
 
 user32.GetAncestor.restype = ctypes.c_void_p
+
+
+def open_window(tries=8) -> tk.Tk:
+    """Now and then Windows briefly can't read one of the toolkit's own files, so try again."""
+    for left in reversed(range(tries)):
+        try:
+            return tk.Tk()
+        except tk.TclError:
+            if not left:
+                raise
+            time.sleep(0.2)
 
 
 class Overlay:
@@ -111,7 +123,7 @@ class Overlay:
 
     def _build(self):
         in_front = user32.GetForegroundWindow()
-        self._root = root = tk.Tk()
+        self._root = root = open_window()
         root.withdraw()
         root.title("Voice agent")
         root.overrideredirect(True)

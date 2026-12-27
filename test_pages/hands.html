@@ -1,0 +1,34 @@
+<!doctype html><title>Hands</title><style>body{font:17px Arial;margin:18px}h3{margin:14px 0 6px}
+#board{position:relative;width:240px;height:240px;touch-action:none;user-select:none}.sq{position:absolute;width:60px;height:60px;font-size:11px;color:#666}
+#pawn{position:absolute;width:40px;height:40px;border-radius:50%;background:#222;color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center;cursor:grab}
+.row{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}.box{padding:16px 18px;border:2px solid #789;border-radius:8px;background:#eef}.sel{background:#fc6}
+#menu{display:none;position:fixed;background:#fff;border:1px solid #333}#menu button{display:block;padding:10px 24px;border:0;background:#fff;font-size:16px}
+textarea{width:260px;height:70px;font-size:16px}#pad{border:2px solid #789;touch-action:none}</style>
+<div class=row>
+<div><h3>Board</h3><div id=board></div></div>
+<div><h3>Files</h3><div class=row><div class=box id=report draggable=true role=button tabindex=0 aria-label="Report.txt">Report.txt</div>
+<div class=box id=folder role=button tabindex=0 aria-label="Archive folder">Archive folder</div></div>
+<h3>Photos</h3><div class=row id=photos><div class=box role=button tabindex=0>Beach</div><div class=box role=button tabindex=0>Forest</div><div class=box role=button tabindex=0>City</div></div>
+<h3>Volume</h3><input type=range id=vol min=0 max=100 value=20 aria-label="Volume" style="width:300px"></div>
+<div><h3>Notes</h3><textarea id=notes aria-label="Notes">Milk</textarea><h3>Drawing pad</h3><canvas id=pad width=260 height=160></canvas>
+<h3>Rocket</h3><button id=rocket style="font-size:17px;padding:10px">Press and hold to launch</button></div></div>
+<div id=menu><button>Copy</button><button>Rename</button></div>
+<script>
+const st={pawn:'a2',moved:false,opened:'',menu:'',sel:[],launched:false,drawn:0,wide:0};
+for(let f=0;f<4;f++)for(let r=0;r<4;r++){const q=document.createElement('div');q.className='sq';q.textContent='abcd'[f]+(r+1);q.style.cssText=`left:${f*60}px;top:${(3-r)*60}px;background:${(f+r)%2?'#eed':'#b96'}`;board.append(q)}
+const pawn=document.createElement('div');pawn.id='pawn';pawn.textContent='pawn';board.append(pawn);
+const put=s=>{st.pawn=s;pawn.style.left='abcd'.indexOf(s[0])*60+10+'px';pawn.style.top=(4-s[1])*60+10+'px'};put('a2');
+let g=null;pawn.onpointerdown=e=>{if(e.button==0)g=[e.offsetX,e.offsetY]};
+onpointermove=e=>{if(g){const b=board.getBoundingClientRect();pawn.style.left=e.clientX-b.left-g[0]+'px';pawn.style.top=e.clientY-b.top-g[1]+'px'}};
+onpointerup=e=>{if(!g)return;g=null;const b=board.getBoundingClientRect(),f=Math.floor((e.clientX-b.left)/60),r=4-Math.floor((e.clientY-b.top)/60);put(f>=0&&f<4&&r>=1&&r<=4?'abcd'[f]+r:st.pawn)};
+report.ondragstart=e=>e.dataTransfer.setData('text','x');folder.ondragover=e=>e.preventDefault();folder.ondrop=e=>{e.preventDefault();st.moved=true;report.remove();folder.textContent='Archive folder (Report.txt)';folder.ariaLabel=folder.textContent};
+report.ondblclick=()=>{st.opened='Report.txt';report.textContent='Report.txt is open';report.ariaLabel=report.textContent};
+report.oncontextmenu=e=>{e.preventDefault();menu.style.cssText=`display:block;left:${e.clientX}px;top:${e.clientY}px`};
+menu.onclick=e=>{st.menu=e.target.textContent;menu.style.display='none';if(st.menu=='Rename'){report.textContent='Report.txt (renaming)';report.ariaLabel=report.textContent}};
+photos.onclick=e=>{const b=e.target.closest('.box');if(!b)return;if(!e.ctrlKey)photos.querySelectorAll('.box').forEach(x=>x.classList.remove('sel'));b.classList.toggle('sel');photos.querySelectorAll('.box').forEach(x=>x.ariaPressed=x.classList.contains('sel'));st.sel=[...photos.querySelectorAll('.sel')].map(x=>x.textContent)};
+let t;rocket.onmousedown=()=>{t=setTimeout(()=>{st.launched=true;rocket.textContent='Launched!'},1200)};rocket.onmouseup=rocket.onmouseleave=()=>clearTimeout(t);
+const c=pad.getContext('2d');c.lineWidth=3;let d=null,xs=[],ys=[];pad.onpointerdown=e=>{d=[e.offsetX,e.offsetY]};pad.onpointermove=e=>{if(!d)return;c.beginPath();c.moveTo(...d);d=[e.offsetX,e.offsetY];c.lineTo(...d);c.stroke();xs.push(d[0]);ys.push(d[1])};
+addEventListener('pointerup',()=>{d=null});
+Object.defineProperty(window,'s',{get:()=>({pawn:st.pawn,moved:st.moved,opened:st.opened,menu:st.menu,selected:st.sel.join(),launched:st.launched,louder:+vol.value>=70,notes:notes.value.replace(/\s+/g,' ').trim(),
+drawn:xs.length>15&&Math.max(...xs)-Math.min(...xs)>50&&Math.max(...ys)-Math.min(...ys)>40})})
+</script>

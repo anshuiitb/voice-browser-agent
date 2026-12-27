@@ -28,6 +28,11 @@ class Fake:
         return reply if "result" in reply else {"result": json.dumps(reply), "usage": {"input_tokens": 5, "output_tokens": 2}}
 
 
+@pytest.fixture(autouse=True)
+def screenshot_size(monkeypatch):
+    monkeypatch.setattr(claude_model, "picture_size", lambda _: (2000, 1000))
+
+
 def claude(*replies, **options):
     replies, started = list(replies), []
 
@@ -43,7 +48,8 @@ def test_steps_share_one_conversation_and_tasks_do_not():
     first = m.ask(input=START)
     assert first.steps[0].arguments["x"] == 30 and first.timing == {"read_tokens": 5, "write_tokens": 2}
     assert m.ask(input=result(), previous_interaction_id=first.id).steps[0].content[0].text == "ok"
-    assert len(started) == 1 and started[0].prompt.startswith(DESKTOP_PROMPT)
+    assert len(started) == 1 and started[0].prompt.startswith(DESKTOP_PROMPT[:300])
+    assert "0 to 1000" not in started[0].prompt and "2000 pixels wide and 1000 high" in started[0].sent[0][1]["text"]
     m.ask(input=START)
     assert len(started) == 2 and started[0].closed and len(started[1].sent) == 1
 
@@ -59,7 +65,11 @@ def test_bad_answer_gets_one_more_chance_and_is_never_pressed():
 @pytest.mark.parametrize("change", [
     {"control": 99}, {"control": True}, {"control": "1"}, {"sensitive": None}, {"intent": ""}, {"action": "run_code"},
     {"action": ["click"]}, {"action": "close_tab"}, {"action": "navigate", "url": "file:///C:/x"},
-    {"action": "navigate"}, {"action": "click_at", "x": 5000, "y": 1}, {"action": "scroll", "direction": "left"}])
+    {"action": "navigate"}, {"action": "click_at", "x": 5000, "y": 1}, {"action": "scroll", "direction": "sideways"},
+    {"action": "drag"}, {"action": "drag", "path": [[1, 2]]}, {"action": "drag", "path": [99, [1, 2]]},
+    {"action": "drag", "path": [[1, 2], [3, 4000]]}, {"action": "mouse_click", "at": 1, "clicks": 9},
+    {"action": "mouse_click", "at": 1, "hold": "win"}, {"action": "hold_key", "key": "w", "seconds": 99},
+    {"action": "press_key", "key": "a", "times": 1000}])
 def test_wrong_shapes_are_refused(change):
     assert problem_with({**CLICK, **change}, schema_for(CONTROLS))
 
@@ -115,3 +125,25 @@ def test_claude_is_only_used_when_chosen(monkeypatch, capsys):
     monkeypatch.setenv("BRAIN", "claude")
     assert main.choose_brain(desktop=True) == "claude True"
     assert "sent to Anthropic" in capsys.readouterr().out
+
+
+def act(**action):
+    m, _ = claude({"now": "n", "finished": False, "intent": "x", "sensitive": False, **action})
+    step = m.ask(input=START).steps[0]
+    return step.name, step.arguments
+
+
+def test_pixels_become_the_scale_the_mouse_uses():
+    assert act(action="click_at", x=1000, y=500)[1]["x"] == 500  # half way across 2000 pixels
+    name, args = act(action="drag", path=[1, [1000, 250.5]], hold="shift", seconds=1)
+    assert name == "drag" and args["path"] == [[30, 790], [500, 250.5]]
+    assert (args["x"], args["y"], args["hold"]) == (30, 790, "shift")  # where it starts, to check what is grabbed
+
+
+def test_the_other_actions():
+    name, args = act(action="mouse_click", at=2, button="right")
+    assert (name, args["x"], args["button"]) == ("mouse_click", 500, "right") and "Place order" in args["control"]
+    assert act(action="type", text="eggs", press_enter=False, keep=True)[1]["replace"] is False
+    assert act(action="type", text="eggs", press_enter=False)[1]["replace"] is True
+    assert act(action="scroll", direction="right", amount=2, at=[200, 100])[1]["x"] == 100
+    assert act(action="press_key", key="down", times=4)[1]["times"] == 4

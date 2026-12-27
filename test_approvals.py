@@ -21,3 +21,15 @@ def test_asks_only_about_what_cannot_be_undone(hit, task, asks):
 def test_uses_the_models_words_when_a_button_has_no_name():
     assert why_ask("click", {"intent": "Press the Delete icon"}, "area: (no name)", "open the photo")
     assert not why_ask("type", {"intent": "Type delete"}, "", "x")
+
+
+@pytest.mark.parametrize("onto, task, asks", [
+    ("list item: Recycle Bin", "tidy my desktop", True), ("list item: Recycle Bin", "delete the old photo", False),
+    ("list item: Holiday", "put the photo in Holiday", False), ("button: Cabinet", "x", False)])
+def test_dragging_into_the_bin_asks(onto, task, asks):
+    assert bool(why_ask("drag", {"path": [], "onto": onto}, "list item: photo.jpg", task)) is asks
+
+
+def test_opening_a_right_click_menu_does_not_ask():
+    assert not why_ask("mouse_click", {"button": "right"}, "button: Delete", "x")
+    assert why_ask("mouse_click", {"clicks": 2}, "button: Delete", "x")

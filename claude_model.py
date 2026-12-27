@@ -4,6 +4,8 @@ Works like local_model.py, with the same prompt and checks. Only the model is di
 Your task and pictures of your screen are sent to Anthropic. Your voice is not.
 Claude gets no tools here. It can only answer, and our own code does the clicking.
 """
+import base64
+import io
 import json
 import os
 import queue
@@ -14,7 +16,9 @@ import tempfile
 import threading
 import time
 
-from local_model import ACTIONS, LocalModel
+from PIL import Image
+
+from local_model import ACTIONS, LocalModel, describe
 
 MODEL = "sonnet"
 TIMEOUT = 60
@@ -29,16 +33,95 @@ The microphone stays on, so it can also hear the user talking to someone else. I
 for this computer, ignore them. If there is nothing else to do, use done with the text "I don't think that was for me.\""""
 
 
+# The rest of the mouse and keyboard. Only Claude gets these, as more choices confuse a small model.
+# Details marked "optional" can be left out.
+PLACE = {"kind": "place"}  # a control's number, or [x, y]
+HOLD = {"kind": "text", "pattern": r"^(ctrl|shift|alt)(\+(ctrl|shift|alt))*$", "optional": True}
+MORE = {
+    "mouse_click": {"at": PLACE, "button": {"kind": "text", "pattern": "^(left|right|middle)$", "optional": True},
+                    "clicks": {"kind": "whole", "from": 1, "to": 3, "optional": True}, "hold": HOLD,
+                    "seconds": {"kind": "number", "from": 0, "to": 10, "optional": True}},
+    "drag": {"path": {"kind": "path"}, "button": {"kind": "text", "pattern": "^(left|right|middle)$", "optional": True},
+             "hold": HOLD, "seconds": {"kind": "number", "from": 0, "to": 10, "optional": True}},
+    "hold_key": {"key": {"kind": "text", "pattern": "^.{1,40}$"}, "seconds": {"kind": "number", "from": 0.05, "to": 10}},
+    "press_key": {"times": {"kind": "whole", "from": 1, "to": 50, "optional": True}},
+    "scroll": {"at": {**PLACE, "optional": True}, "amount": {"kind": "whole", "from": 1, "to": 30, "optional": True}},
+    "type": {"keep": {"kind": "yes/no", "optional": True}},
+}
+HOW = """
+You also have the rest of the mouse and keyboard. A place is a control's number, or [x, y] in pixels of the screenshot.
+mouse_click: "at" (place), and if needed "button" (left, right or middle), "clicks" (2 for a double-click, 3 to select a
+  paragraph), "hold" (keys kept down, such as "ctrl" or "ctrl+shift"), "seconds" (to press and hold).
+  Use it when an ordinary click isn't enough: a double-click opens files and desktop icons, a right-click opens a menu.
+drag: "path", a list of 2 to 60 places. The button goes down at the first, moves through the others and is let go at the last.
+  Use it to move files, sliders, windows and chess pieces, to resize, to select text or an area, and to draw.
+  Optional: "button", "hold", "seconds" (how long the whole drag takes). Aim at the middle of the thing you drag.
+  If it had no effect, check the screenshot for where the thing really is and aim again, or try a slower drag.
+hold_key: "key", "seconds". For games and anything that needs a key kept down.
+press_key can have "times" to press it repeatedly. Keys include arrows, tab, delete, insert, f1 to f12, volumeup, volumedown,
+  mute and playpause. scroll can also go "left" and "right", with "amount" (1 to 30 notches, normally 5) and "at" (place).
+type normally replaces what the box contains. Add "keep": true to type at the cursor and leave the rest alone, which you
+  must do in documents, notes and code.
+"""
+
+
+# Told to use a 0 to 1000 scale, Claude often answers in pixels anyway and misses. So it gets pixels, and we convert.
+SCALE = "from 0 to 1000 across and 0 to 1000 down"
+
+
+def picture_size(picture) -> tuple[int, int]:
+    return Image.open(io.BytesIO(base64.b64decode(picture))).size
+
+
+def to_scale(action, size):
+    """Pixels to the 0 to 1000 scale the rest of the program uses. Anything odd is left for problem_with()."""
+    def change(value, length):
+        return round(value * 1000 / length, 1) if type(value) in (int, float) else value
+
+    def place(value):
+        return [change(v, length) for v, length in zip(value, size)] if isinstance(value, list) and len(value) == 2 else value
+    if isinstance(action, dict):
+        action = {**action, **{f: place(action[f]) for f in ("at",) if f in action}}
+        if isinstance(action.get("path"), list):
+            action["path"] = [place(p) for p in action["path"]]
+        for field, length in zip("xy", size):
+            if type(action.get(field)) in (int, float):
+                action[field] = round(change(action[field], length))
+    return action
+
+
+def is_place(value, numbers) -> bool:
+    if type(value) is int:
+        return value in numbers
+    return isinstance(value, list) and len(value) == 2 and all(type(v) in (int, float) and 0 <= v <= 1000 for v in value)
+
+
+def fits(rule, value, numbers) -> bool:
+    kind = rule["kind"]
+    if kind == "place":
+        return is_place(value, numbers)
+    if kind == "path":
+        return isinstance(value, list) and 2 <= len(value) <= 60 and all(is_place(v, numbers) for v in value)
+    if kind == "text":
+        return isinstance(value, str) and re.search(rule["pattern"], value) is not None
+    if kind == "yes/no":
+        return type(value) is bool
+    return type(value) in ((int,) if kind == "whole" else (int, float)) and rule["from"] <= value <= rule["to"]
+
+
 def problem_with(action, schema) -> str:
     """Ollama can't produce a wrong answer shape, but Claude can, so check it before anything is pressed."""
     if not isinstance(action, dict):
         return "it isn't a JSON object"
-    shape = next((s["properties"] for s in schema["anyOf"]
-                  if s["properties"]["action"]["enum"] == [action.get("action")]), None)
-    if not shape:
-        return f"{str(action.get('action'))[:40]!r} isn't an action you can use now"
-    for name in ("intent", "sensitive", *ACTIONS[action["action"]]):
-        rule, value = shape[name], action.get(name)
+    name = str(action.get("action"))
+    shapes = {s["properties"]["action"]["enum"][0]: s["properties"] for s in schema["anyOf"]}
+    if name not in shapes and name not in MORE:
+        return f"{name[:40]!r} isn't an action you can use now"
+    shape = shapes.get(name) or shapes["wait"]  # every action has "intent" and "sensitive"
+    if name == "scroll":
+        shape = {**shape, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]}}
+    for field in ("intent", "sensitive", *ACTIONS.get(name, ())):
+        rule, value = shape[field], action.get(field)
         kind = {"string": str, "integer": int, "boolean": bool}[rule["type"]]
         good = type(value) is kind and ("enum" not in rule or value in rule["enum"])
         if good and kind is str:
@@ -47,7 +130,13 @@ def problem_with(action, schema) -> str:
         elif good and kind is int and "minimum" in rule:
             good = rule["minimum"] <= value <= rule["maximum"]
         if not good:
-            return f'"{name}" is missing or not allowed'
+            return f'"{field}" is missing or not allowed'
+    numbers = shapes.get("click", {}).get("control", {}).get("enum", [])
+    for field, rule in MORE.get(name, {}).items():
+        if action.get(field) is None and rule.get("optional"):
+            continue
+        if not fits(rule, action.get(field), numbers):
+            return f'"{field}" is missing or not allowed'
     return ""
 
 
@@ -112,7 +201,8 @@ class ClaudeModel(LocalModel):
 
     def __init__(self, model=None, desktop=False, start=Conversation):
         super().__init__(model or os.getenv("CLAUDE_MODEL") or MODEL, desktop=desktop)
-        self._start = lambda: start(self.model, self._prompt + EXTRA)
+        self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot")
+        self._start = lambda: start(self.model, self._prompt + HOW + EXTRA)
         self._talk, self._used = self._start(), False  # started early, so the first answer is quick
 
     def _new_task(self):
@@ -124,10 +214,29 @@ class ClaudeModel(LocalModel):
     def close(self):
         self._talk.close()
 
+    def _more(self, name, action, controls) -> dict:
+        found = {f: action[f] for f in MORE.get(name, ()) if action.get(f) is not None}
+        at = {c["number"]: c for c in controls}
+
+        def spot(place):
+            return [at[place]["x"], at[place]["y"]] if isinstance(place, int) else place
+        if "at" in found:
+            place = found.pop("at")
+            found["x"], found["y"] = spot(place)
+            if isinstance(place, int):
+                found["control"] = describe(at[place])
+        if "path" in found:
+            found["path"] = [spot(p) for p in found["path"]]
+            found["x"], found["y"] = found["path"][0]
+        if "keep" in found:
+            found["replace"] = not found.pop("keep")
+        return found
+
     def _chat(self, question, picture, schema):
+        size = picture_size(picture)
         kind = "image/jpeg" if picture.startswith("/9j/") else "image/png"
         content = [{"type": "image", "source": {"type": "base64", "media_type": kind, "data": picture}},
-                   {"type": "text", "text": question}]
+                   {"type": "text", "text": f"The screenshot is {size[0]} pixels wide and {size[1]} high.\n{question}"}]
         self._used, self.timing = True, {"read_tokens": 0, "write_tokens": 0}
         for _ in range(2):
             reply = self._talk.ask(content)
@@ -141,7 +250,7 @@ class ClaudeModel(LocalModel):
                 "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
             self.timing["write_tokens"] += usage.get("output_tokens") or 0
             try:
-                action = json.loads(text[text.index("{"):text.rindex("}") + 1])
+                action = to_scale(json.loads(text[text.index("{"):text.rindex("}") + 1]), size)
                 wrong = problem_with(action, schema)
             except ValueError:
                 wrong = "it isn't a JSON object"

@@ -261,7 +261,7 @@ class LocalModel:
             f"\nMovement: {'something is moving, such as a playing video' if now['something_is_moving'] else 'nothing is moving'}"
             + self._about_problem() +
             f"\n\nTask: {self.task}\nActions so far:\n{self._steps()}\n{self.last_result}\nWhat is the next action?",
-            picture, schema_for(controls))
+            picture, self._schema(controls))
         action = ask()
         wrong = self._not_what_it_said(action, controls)
         if wrong:  # give it one chance to pick the right one, before anything is pressed
@@ -283,6 +283,13 @@ class LocalModel:
         reply = self._as_reply(action, controls)
         reply.timing = self.timing
         return reply
+
+    def _schema(self, controls):
+        return schema_for(controls)
+
+    def _more(self, name, action, controls) -> dict:
+        """Details of actions only claude_model.py has."""
+        return {}
 
     def _steps(self):
         return "\n".join(f"{i}. {h}" for i, h in enumerate(self.history[-8:], 1)) or "none yet"
@@ -374,7 +381,7 @@ class LocalModel:
             step = SimpleNamespace(type="model_output",
                                    content=[SimpleNamespace(type="text", text=action["text"])])
             return SimpleNamespace(id=uuid4().hex, steps=[step])
-        args = {"intent": action["intent"], **{f: action[f] for f in ACTIONS[name]}}
+        args = {"intent": action["intent"], **{f: action[f] for f in ACTIONS.get(name, ())}}
         if name == "type":
             args["replace"] = True
         if name in ("click", "close_tab"):
@@ -390,6 +397,7 @@ class LocalModel:
             name = "click"
         if name == "scroll":
             args.update(x=500, y=500, magnitude_in_pixels=600)
+        args.update(self._more(name, action, controls))
         self.history.append(f"{name} {json.dumps({k: v for k, v in args.items() if k not in ('x', 'y')})}")
         step = SimpleNamespace(type="function_call", id=uuid4().hex, name=name, arguments=args)
         return SimpleNamespace(id=uuid4().hex, steps=[step])

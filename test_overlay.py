@@ -112,3 +112,15 @@ def test_closing_it_ends_everything_and_never_means_yes(window):
         with pytest.raises(Stopped):
             window.hear()
     run(window, work)
+
+
+def test_a_brief_failure_to_open_is_retried(monkeypatch):
+    results = iter([overlay.tk.TclError("couldn't read file"), "window"])
+
+    def opens():
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+    monkeypatch.setattr(overlay.tk, "Tk", opens)
+    assert overlay.open_window() == "window"

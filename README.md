@@ -51,6 +51,11 @@ Leave the mouse and keyboard alone while it works. It uses the main screen only.
 
 It opens apps by their Start menu names, and never opens uninstallers or scripts.
 
+With Claude as the brain, it has the whole mouse and keyboard: left, right and middle clicks, double-clicks, press and
+hold, dragging (files, sliders, chess pieces, selecting, drawing), scrolling every way, holding keys down and
+shortcuts. The local model only clicks, types, scrolls and presses keys, as more choices confuse it.
+It acts on one screenshot at a time, so fast games are beyond it.
+
 ## The separate browser
 
 `uv run python main.py --browser` keeps the agent inside its own browser window, away from your apps.
@@ -120,7 +125,7 @@ Recordings include whatever was on screen, so don't share them carelessly.
 
 ## Check a change helped (testing only)
 
-`uv run python scorecard.py` runs 25 fixed tasks on the small pages in `test_pages/` and marks each one
+`uv run python scorecard.py` runs 25 fixed tasks (34 with `--claude`) on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 Add `--desktop` to use the real mouse and keyboard, and keep your hands off while it runs.
 Add `--claude` to score Claude instead of the local model.
@@ -158,6 +163,7 @@ It asks first only before things that can't be undone:
 
 - buying or paying, always
 - sending, posting, deleting, discarding, installing or restarting, unless you said to do it
+- dragging something into the bin, unless you said to delete it
 - closing a whole window you didn't name, or a tab when you didn't ask to close anything
 - pressing Enter in a terminal or code editor, the Delete key, or Win+R and Win+X
 

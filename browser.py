@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import winreg
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -294,6 +295,18 @@ class Browser:
         return (int(args[prefix + "x"] / 1000 * self._size[0]),
                 int(args[prefix + "y"] / 1000 * self._size[1]))
 
+    @contextmanager
+    def _holding(self, keys):
+        """Keep keys such as 'ctrl+shift' down for a while."""
+        keys = [key(k) for k in keys.split("+")] if keys else []
+        try:
+            for k in keys:
+                self.page.keyboard.down(k)
+            yield
+        finally:
+            for k in reversed(keys):
+                self.page.keyboard.up(k)
+
     def _run(self, name, a):
         mouse, keyboard = self.page.mouse, self.page.keyboard
         clicks = {"click": {}, "double_click": {"click_count": 2},
@@ -301,6 +314,21 @@ class Browser:
                   "middle_click": {"button": "middle"}, "right_click": {"button": "right"}}
         if name in clicks:
             mouse.click(*self._point(a), **clicks[name])
+        elif name == "mouse_click":
+            with self._holding(a.get("hold")):
+                mouse.click(*self._point(a), button=a.get("button", "left"), click_count=a.get("clicks", 1),
+                            delay=a.get("seconds", 0) * 1000)
+        elif name == "drag":
+            points = [self._point({"x": x, "y": y}) for x, y in a["path"]]
+            with self._holding(a.get("hold")):
+                mouse.move(*points[0])
+                mouse.down(button=a.get("button", "left"))
+                for point in points[1:]:
+                    mouse.move(*point, steps=15)
+                mouse.up(button=a.get("button", "left"))
+        elif name == "hold_key":
+            with self._holding(a["key"]):
+                self.page.wait_for_timeout(a["seconds"] * 1000)
         elif name in ("move", "hover"):
             mouse.move(*self._point(a))
         elif name == "mouse_down":
@@ -321,7 +349,8 @@ class Browser:
             if a.get("press_enter"):
                 keyboard.press("Enter")
         elif name == "press_key":
-            keyboard.press(key(a["key"]))
+            for _ in range(a.get("times", 1)):
+                keyboard.press(key(a["key"]))
         elif name == "key_down":
             keyboard.down(key(a["key"]))
         elif name == "key_up":
@@ -330,7 +359,7 @@ class Browser:
             keyboard.press("+".join(key(k) for k in a["keys"]))
         elif name == "scroll":
             mouse.move(*self._point(a))
-            n = a.get("magnitude_in_pixels", 300)
+            n = a["amount"] * 100 if "amount" in a else a.get("magnitude_in_pixels", 300)
             dx, dy = {"up": (0, -n), "down": (0, n), "left": (-n, 0), "right": (n, 0)}[a["direction"]]
             mouse.wheel(dx, dy)
         elif name == "navigate":

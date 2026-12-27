@@ -7,9 +7,11 @@ To stop it at any time: press F9, or push the mouse into the top-left corner.
 """
 import ctypes
 import io
+import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
@@ -53,7 +55,10 @@ KEYS = {"ctrl": Key.ctrl, "control": Key.ctrl, "alt": Key.alt, "shift": Key.shif
         "tab": Key.tab, "space": Key.space, "backspace": Key.backspace, "delete": Key.delete, "del": Key.delete,
         "up": Key.up, "down": Key.down, "left": Key.left, "right": Key.right, "arrowup": Key.up, "arrowdown": Key.down,
         "arrowleft": Key.left, "arrowright": Key.right, "home": Key.home, "end": Key.end, "pageup": Key.page_up,
-        "pagedown": Key.page_down, **{f"f{n}": getattr(Key, f"f{n}") for n in range(1, 13)}}
+        "pagedown": Key.page_down, "insert": Key.insert, "capslock": Key.caps_lock, "numlock": Key.num_lock,
+        "printscreen": Key.print_screen, "menu": Key.menu, "plus": "+", "volumeup": Key.media_volume_up,
+        "volumedown": Key.media_volume_down, "mute": Key.media_volume_mute, "playpause": Key.media_play_pause,
+        "nexttrack": Key.media_next, "previoustrack": Key.media_previous, **{f"f{n}": getattr(Key, f"f{n}") for n in range(1, 13)}}
 
 
 class Stopped(Exception):
@@ -343,9 +348,9 @@ class Desktop:
             return f"Close the tab {args.get('tab', '')!r}"
         keys = str(args.get("key") or "+".join(args.get("keys", []))).lower().replace(" ", "")
         enter = args.get("press_enter") or "\n" in args.get("text", "") or keys.endswith(("enter", "return"))
-        if name in ("type", "press_key", "hotkey") and enter and front and program(front) in POWERFUL:
+        if name in ("type", "press_key", "hotkey", "hold_key") and enter and front and program(front) in POWERFUL:
             return f"Press Enter in {where!r}, which can run commands"
-        if name in ("press_key", "hotkey") and (
+        if name in ("press_key", "hotkey", "hold_key") and (
                 re.search(r"\b(win|windows|cmd|meta)\+[rx]$", keys)  # these open the way to run commands
                 or re.search(r"\bdel(ete)?$", keys) and not re.search(r"delet|remov|eras|clear", task)):
             return f"Press {keys} in {where!r}"
@@ -356,7 +361,7 @@ class Desktop:
         front = user32.GetForegroundWindow()
         if not front:
             return False
-        if name in ("press_key", "hotkey"):
+        if name in ("press_key", "hotkey", "hold_key"):
             keys = str(args.get("key") or "+".join(args.get("keys", []))).lower().replace(" ", "")
             return keys.replace("control", "ctrl") in CLOSE_KEYS
         if "click" not in name or "x" not in args:
@@ -406,7 +411,7 @@ class Desktop:
             tabs = len(self._tabs()) if in_browser and name != "close_tab" else 0
             extra = self._run(name, args) or {}
             time.sleep(0.7)  # let the app react
-            if tabs and not closing and user32.IsWindow(ctypes.c_void_p(front)) and len(self._tabs()) < tabs:
+            if tabs and not closing and name != "drag" and user32.IsWindow(ctypes.c_void_p(front)) and len(self._tabs()) < tabs:
                 raise Stopped("A tab closed that I didn't mean to close, so I stopped. Ctrl+Shift+T brings it back.")
             gone = front and not (user32.IsWindow(ctypes.c_void_p(front)) and user32.IsWindowVisible(ctypes.c_void_p(front)))
             if gone and not closing and name not in ("open_app", "navigate", "open_new_tab"):
@@ -424,6 +429,62 @@ class Desktop:
             self._keyboard.press(key)
         for key in reversed(keys):
             self._keyboard.release(key)
+
+    @contextmanager
+    def _holding(self, keys):
+        """Keep keys such as 'ctrl+shift' down for a while. Always lets go, even if something fails."""
+        keys = keys_in(keys) if keys else []
+        try:
+            for key in keys:
+                self._keyboard.press(key)
+            yield
+        finally:
+            for key in reversed(keys):
+                self._keyboard.release(key)
+
+    def _pause(self, seconds):
+        """Wait, but stop at once if you press F9."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self._check_stop()
+            time.sleep(min(0.05, max(0, end - time.time())))
+
+    def _drag(self, a):
+        points = [self._point({"x": x, "y": y}) for x, y in a["path"]]
+        legs = list(zip(points, points[1:]))
+        lengths = [math.dist(*leg) for leg in legs]
+        seconds = a.get("seconds") or min(3, 0.4 + sum(lengths) / 1500)
+        button = {"right": Button.right, "middle": Button.middle}.get(a.get("button"), Button.left)
+        with self._holding(a.get("hold")):
+            self._mouse.position = points[0]
+            time.sleep(0.1)
+            self._mouse.press(button)
+            try:
+                time.sleep(0.15)  # some apps only notice a drag after a moment
+                for (start, end), length in zip(legs, lengths):
+                    steps = max(3, int(length / 12))
+                    for i in range(1, steps + 1):
+                        self._mouse.position = tuple(round(s + (e - s) * i / steps) for s, e in zip(start, end))
+                        self._pause(seconds * length / max(1, sum(lengths)) / steps)
+                time.sleep(0.2)
+            except Stopped:
+                self._press("escape")  # so it isn't dropped halfway
+                raise
+            finally:
+                self._mouse.release(button)
+
+    def _mouse_click(self, a):
+        button = {"right": Button.right, "middle": Button.middle}.get(a.get("button"), Button.left)
+        with self._holding(a.get("hold")):
+            self._mouse.position = self._point(a)
+            time.sleep(0.05)
+            if not a.get("seconds"):
+                return self._mouse.click(button, a.get("clicks", 1))
+            self._mouse.press(button)
+            try:
+                self._pause(a["seconds"])
+            finally:
+                self._mouse.release(button)
 
     def _go_to(self, url, new_tab):
         url = Browser._web_address(url)
@@ -457,6 +518,13 @@ class Desktop:
             time.sleep(0.05)
             button = {"right_click": Button.right, "middle_click": Button.middle}.get(name, Button.left)
             self._mouse.click(button, {"double_click": 2, "triple_click": 3}.get(name, 1))
+        elif name == "mouse_click":
+            self._mouse_click(a)
+        elif name == "drag":
+            self._drag(a)
+        elif name == "hold_key":
+            with self._holding(a["key"]):
+                self._pause(a["seconds"])
         elif name in ("hover", "move"):
             x, y = self._point(a)
             self._mouse.position = (x - 3, y)  # a tiny movement makes hidden buttons appear
@@ -472,12 +540,16 @@ class Desktop:
             if a.get("press_enter"):
                 self._press("enter")
         elif name == "press_key":
-            self._press(a["key"])
+            for _ in range(a.get("times", 1)):
+                self._check_stop()
+                self._press(a["key"])
+                time.sleep(0.04)
         elif name == "hotkey":
             self._press("+".join(a["keys"]))
         elif name == "scroll":
             self._mouse.position = self._point(a)
-            dx, dy = {"up": (0, 5), "down": (0, -5), "left": (-5, 0), "right": (5, 0)}[a["direction"]]
+            n = a.get("amount", 5)
+            dx, dy = {"up": (0, n), "down": (0, -n), "left": (-n, 0), "right": (n, 0)}[a["direction"]]
             self._mouse.scroll(dx, dy)
         elif name == "go_back":
             self._press("alt+left")

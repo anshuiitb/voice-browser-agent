@@ -5,6 +5,7 @@ Paying is the exception: it always asks. Closing windows and running commands ar
 import re
 
 MONEY = re.compile(r"\b(buy|purchase|pay|place (the |an |your )?order|(send|transfer) money)\b", re.I)
+BIN = re.compile(r"\b(recycle bin|trash|bin)\b", re.I)
 # What the button says, and the words in your task that mean you asked for it.
 SERIOUS = [(re.compile(rf"\b({button})\b", re.I), re.compile(rf"\b({said})", re.I)) for button, said in [
     ("send|post|publish|reply|comment",
@@ -20,7 +21,9 @@ SERIOUS = [(re.compile(rf"\b({button})\b", re.I), re.compile(rf"\b({said})", re.
 
 def why_ask(name: str, args: dict, hit: str, task: str) -> str:
     """Why you should be asked before this click. Empty if there's no need."""
-    if "click" not in name:
+    if name == "drag" and BIN.search(args.get("onto", "")) and not SERIOUS[1][1].search(task):
+        return f"Drag {hit.partition(': ')[2] or 'this'!r} to {args['onto'].partition(': ')[2]!r}"
+    if "click" not in name or args.get("button", "left") != "left":  # a right-click only opens a menu
         return ""
     kind, _, label = hit.partition(": ")
     if not label or label == "(no name)" or kind == "area":
