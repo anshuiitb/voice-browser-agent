@@ -20,7 +20,10 @@ MODEL = "sonnet"
 TIMEOUT = 60
 EXTRA = """
 Each message is a new look at the screen. Pictures, lists and control numbers in earlier messages are out of date.
-Reply with the JSON object only."""
+Reply with the JSON object only.
+The task was usually spoken, so a name or word in it may have been misheard as one that sounds similar. If it doesn't
+make sense as written, work out from the sound and the screen what the user most likely said, and do that.
+For example, "open crow" means open Chrome. If it already makes sense, don't change it."""
 
 
 def problem_with(action, schema) -> str:

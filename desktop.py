@@ -110,9 +110,10 @@ def to_front(handle):
 
 
 class Desktop:
-    def __init__(self, only=None):
-        """only: for testing, refuse to touch any window but this one."""
-        self._only = only
+    def __init__(self, only=None, stay=False):
+        """only: for testing, refuse to touch any window but this one.
+        stay: leave the windows as they are, instead of minimising the one you spoke from."""
+        self._only, self._stay = only, stay
         self._mouse, self._keyboard = Mouse(), Keyboard()
         self._uia = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
         self._want = self._uia.CreateCacheRequest()
@@ -126,7 +127,7 @@ class Desktop:
     def take_over(self):
         """Move the window you spoke from out of the way, so the agent sees your apps."""
         user32.GetAsyncKeyState(STOP_KEY)  # forget earlier presses
-        if self._only:
+        if self._only or self._stay:
             return
         self._home = user32.GetForegroundWindow()
         user32.ShowWindow(ctypes.c_void_p(self._home), 6)  # minimise

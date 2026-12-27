@@ -2,7 +2,9 @@
 
 Speak a task and an AI model carries it out on your computer, using your own apps and browsers.
 
+- `overlay.py`: the small window that stays on top
 - `voice.py`: live speech-to-text on this computer (Whisper)
+- `cloud_voice.py`: optional, more accurate speech-to-text at Google
 - `agent.py`: the LangGraph loop: look at the screen, act, repeat
 - `desktop.py`: sees the screen and uses the real mouse and keyboard, in any app
 - `browser.py`: the separate-browser version, using Playwright
@@ -21,11 +23,18 @@ ollama pull qwen3.5:4b
 uv run python main.py
 ```
 
+After the first time, you can double-click `Start voice agent.cmd` instead, which needs no terminal.
+
 ## Using it
 
+A small window sits in the bottom right corner, on top of everything. Press **F8** and speak, then F8 again when
+you're done. Or click its box and type. Drag it by its top edge, and close it with the ✕. The agent can't see it in its
+pictures, and clicks go through it while the agent works.
+To use the terminal instead, run `uv run python main.py --terminal`.
+
 No browser opens at the start. Say what you want, such as "open Chrome", "open YouTube" or "open Spotify".
-Your own Edge, Chrome and apps are used, with your own logins. The window you spoke from is minimised while
-the agent works, and comes back when it needs an answer or is done.
+Your own Edge, Chrome and apps are used, with your own logins. It works on whichever window is in front, and leaves
+your windows where they are. (With `--terminal`, the terminal is minimised while it works.)
 
 **To stop it:** press F9, or push the mouse into the top-left corner. It stops before its next action.
 Leave the mouse and keyboard alone while it works. It uses the main screen only.
@@ -38,6 +47,19 @@ It opens apps by their Start menu names, and never opens uninstallers or scripts
 To sign in there, run `uv run python main.py --login` once and sign in by hand. Those logins are kept in
 `.voice-browser-agent` in your user folder; delete that folder to forget them. Put `BROWSER=chrome` in
 `.env` to use Chrome there instead of Edge.
+
+## More accurate hearing
+
+Speech is turned into text on this computer. It can mishear names, such as songs and people. Google's speech model
+does better. To use it, put this in `.env`:
+
+```
+SPEECH=gemini
+GEMINI_API_KEY=your-key
+```
+
+**Recordings of what you say are then sent to Google.** With a free key, Google may use them to improve its products
+and people may review them. With a paid key it doesn't. If Google is busy or offline, the local model's text is used.
 
 ## Speaking another language
 

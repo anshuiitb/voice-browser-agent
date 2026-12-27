@@ -40,6 +40,20 @@ def choose_brain(desktop):
     return Gemini(make_client(os.environ["GEMINI_API_KEY"]), models)
 
 
+def choose_ears():
+    """SPEECH=local (default) or gemini, set in .env."""
+    speech = os.getenv("SPEECH", "local").strip().lower()
+    if speech not in ("local", "gemini"):
+        raise SystemExit("SPEECH in .env must be local or gemini")
+    if speech == "gemini" and not os.getenv("GEMINI_API_KEY"):
+        raise SystemExit("SPEECH=gemini needs GEMINI_API_KEY in .env")
+    local = Transcriber()
+    if speech == "local":
+        return local
+    from cloud_voice import CloudTranscriber
+    return CloudTranscriber(os.environ["GEMINI_API_KEY"], local)
+
+
 def login(sites):
     """Sign in once by hand. The agent isn't running, so it never sees your passwords."""
     load_dotenv()
@@ -48,10 +62,25 @@ def login(sites):
     print("Your logins stay on this computer. To start: uv run python main.py --browser")
 
 
-def main(record=False, timed=False, browser=False):
+class Terminal:
+    """Asks and answers in the terminal. overlay.py does the same in a small window."""
+
+    def say(self, text, state=""):
+        print(text)
+
+    def next_task(self, transcribe) -> str | None:
+        typed = input("\nPress Enter to speak, or type a task (q to quit): ").strip()
+        return None if typed.lower() == "q" else typed or listen(transcribe)
+
+    def confirm(self, question) -> bool:
+        return confirm(question)
+
+
+def main(record=False, timed=False, browser=False, ui=None):
     """browser=True uses a separate browser window instead of your own screen and apps.
 
     For testing, so both are off by default: record saves every step, timed saves only timings."""
+    small, ui = ui is not None, ui or Terminal()
     load_dotenv()
     if set_up_langsmith():
         print("Sending timings to LangSmith")
@@ -60,51 +89,54 @@ def main(record=False, timed=False, browser=False):
     brain = choose_brain(desktop=not browser)
     print(f"Brain: {type(brain).__name__}")
     print("Loading the speech model...")
-    transcribe = Transcriber()
+    transcribe = choose_ears()
     print(f"Speech model: {transcribe.name}")
     if browser:
         screen = Browser(profile=profile_folder())
     else:
         from desktop import Desktop
-        screen = Desktop()
+        screen = Desktop(stay=small)
         print("I'll use your own apps with your mouse and keyboard. To stop me: press F9, "
               "or push the mouse into the top-left corner.")
+    if small:
+        ui.say("Press F8 and say what to do, or type it." + (
+            f" Pictures of {'the browser window' if browser else 'your screen'} go to Anthropic." if isinstance(brain, ClaudeModel) else "") + (
+            " Your voice goes to Google." if "Google" in transcribe.name else ""))
 
     def ask_first(explanation):
         screen.hand_back()
         try:
-            return confirm(explanation)
+            return ui.confirm(explanation)
         finally:
             screen.take_over()
     try:
-        while True:
-            typed = input("\nPress Enter to speak, or type a task (q to quit): ").strip()
-            if typed.lower() == "q":
-                break
+        while (task := ui.next_task(transcribe)) is not None:
             try:
-                task = typed or listen(transcribe)
                 if not task:
-                    print("I didn't catch that.")
+                    ui.say("I didn't catch that.")
                     continue
+                if small:
+                    ui.say(task, "working")
                 recorder = Recorder(task) if record else None
                 screen.take_over()
                 try:
-                    answer = run_task(build_agent(brain, screen, ask_first, recorder), screen, task)
+                    show = (lambda text: ui.say(text.partition(": ")[2] or text, "working")) if small else print
+                    answer = run_task(build_agent(brain, screen, ask_first, recorder, show), screen, task)
                     final = screen.screenshot() if recorder else b""
                 finally:
                     screen.hand_back()
-                print(answer)
+                ui.say(answer)
                 if recorder:
                     recorder.finish(answer, final)
                     print(f"Steps recorded: {recorder.folder / 'report.html'}")
             except Exception as e:
                 if type(e).__name__ == "Stopped":  # F9 or the mouse corner
-                    print("Stopped. Anything already done stays done.")
+                    ui.say("Stopped. Anything already done stays done.")
                 elif "safety violations" in str(e):
-                    print("Gemini's safety filter blocked this step, so the task stopped. "
-                          "Check the browser: earlier steps may already be done.")
+                    ui.say("Gemini's safety filter blocked this step, so the task stopped. "
+                           "Check the browser: earlier steps may already be done.")
                 else:
-                    print(f"That failed: {e}")
+                    ui.say(f"That failed: {e}")
     finally:
         screen.close()
         if isinstance(brain, ClaudeModel):
@@ -113,8 +145,13 @@ def main(record=False, timed=False, browser=False):
 
 
 if __name__ == "__main__":
+    options = {"record": "--record" in sys.argv[1:], "timed": "--time" in sys.argv[1:],
+               "browser": "--browser" in sys.argv[1:]}
     if "--login" in sys.argv[1:]:
         login([a for a in sys.argv[1:] if not a.startswith("--")])
+    elif "--terminal" in sys.argv[1:]:
+        main(**options)
     else:
-        main(record="--record" in sys.argv[1:], timed="--time" in sys.argv[1:],
-             browser="--browser" in sys.argv[1:])
+        from overlay import Overlay
+        window = Overlay()
+        window.run(lambda: main(**options, ui=window))

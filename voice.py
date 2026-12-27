@@ -1,6 +1,6 @@
 """The 'ears': record the microphone and transcribe it on this computer.
 
-Audio never leaves the laptop; only the resulting text goes to Gemini.
+Audio never leaves the laptop unless you turn on cloud_voice.py. Only the text goes to the brain.
 The model comes from Hugging Face once, then loads from the local cache.
 """
 import msvcrt
@@ -62,8 +62,8 @@ def _forget_keys():
         msvcrt.getwch()
 
 
-def listen(transcribe, finished=_enter_pressed) -> str:
-    """Record until Enter, showing the words live, and return the full text.
+def listen(transcribe, finished=_enter_pressed, show=_show) -> str:
+    """Record until finished() says so, showing the words live, and return the full text.
 
     Whisper can't stream, so we re-transcribe the recent audio over and over.
     Words may change as more context arrives; the last pass covers everything.
@@ -75,8 +75,8 @@ def listen(transcribe, finished=_enter_pressed) -> str:
 
     if finished is _enter_pressed:
         _forget_keys()
-    print("Listening... speak now, and press Enter when you're done.")
-    _show("")
+        print("Listening... speak now, and press Enter when you're done.")
+    show("")
     done_samples = 0
     with sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
                         callback=lambda data, *_: chunks.append(data[:, 0].copy())):
@@ -88,11 +88,12 @@ def listen(transcribe, finished=_enter_pressed) -> str:
             done_samples = audio.size
             with span("speech_live"):
                 words = transcribe(audio[-RATE * LIVE_SECONDS:], live=True)
-            _show(words)
+            show(words)
     with span("speech_final"):
         text = transcribe(heard())
-    _show(text)
-    print()
+    show(text)
+    if show is _show:
+        print()
     return text
 
 

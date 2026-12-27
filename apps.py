@@ -25,7 +25,8 @@ def installed() -> dict:
     out = subprocess.run(
         ["powershell", "-NoProfile", "-Command",
          "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json"],
-        capture_output=True, encoding="utf-8", timeout=30, check=True).stdout
+        capture_output=True, encoding="utf-8", timeout=30, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW).stdout
     found = json.loads(out)
     return {a["Name"]: a["AppID"] for a in found
             if not NEVER.search(a["Name"]) and not NEVER_FILE.search(a["AppID"])}

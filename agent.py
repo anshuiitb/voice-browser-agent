@@ -64,9 +64,10 @@ def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
     return url, controls, picture, name, hit, json.dumps({k: v for k, v in args.items() if k not in skip})
 
 
-def build_agent(brain, screen, confirm, recorder=None):
+def build_agent(brain, screen, confirm, recorder=None, show=print):
     """confirm(explanation) -> bool is asked before the few things in approvals.py and needs_ok().
-    brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask()."""
+    brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask().
+    show(text) is told each action, just before it happens."""
 
     def note(state, *step):
         if recorder:
@@ -95,7 +96,7 @@ def build_agent(brain, screen, confirm, recorder=None):
         results, view, tried = [], state["view"], dict(state.get("tried", {}))
         for call in state["calls"]:
             args = dict(call.arguments or {})
-            print(f"  -> {call.name}: {args.get('intent') or args.get('url') or args.get('name', '')}")
+            show(f"  -> {call.name}: {args.get('intent') or args.get('url') or args.get('name', '')}")
             with span("human_check"):
                 blocked = screen.human_check()
             if blocked or HUMAN_CHECK.search(f"{args.get('intent', '')} {screen.location()}"):
