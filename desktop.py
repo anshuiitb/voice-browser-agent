@@ -18,7 +18,7 @@ from pathlib import Path
 import comtypes.client
 from PIL import Image, ImageGrab
 from pynput.keyboard import Controller as Keyboard
-from pynput.keyboard import Key
+from pynput.keyboard import Key, KeyCode
 from pynput.mouse import Button
 from pynput.mouse import Controller as Mouse
 
@@ -39,7 +39,7 @@ STOP_KEY = 0x78  # F9
 MAX_CONTROLS, MAX_FROM_PAGE = 70, 42  # leave room for browser tabs, which come after the page
 KINDS = {50000: "button", 50031: "button", 50005: "link", 50004: "text box", 50002: "checkbox", 50013: "radio",
          50003: "combobox", 50007: "list item", 50011: "menu item", 50019: "tab", 50024: "tree item", 50015: "slider"}
-TEXT, DOCUMENT, TAB = 50020, 50030, 50019
+TEXT, DOCUMENT, TAB, WINDOW, PANE = 50020, 50030, 50019, 50032, 50033
 BROWSER_TAB = "browser tab"
 PROPERTIES = {"kind": 30003, "name": 30005, "box": 30001, "offscreen": 30022, "enabled": 30010, "password": 30019,
               "toggle": 30086, "selected": 30079, "expanded": 30070, "value": 30045}
@@ -371,6 +371,10 @@ class Desktop:
             return ""
         return next((e["value"] for e in self._elements(front) if e["kind"] == DOCUMENT and e["value"]), "")
 
+    def program(self) -> str:
+        front = user32.GetForegroundWindow()
+        return program(front) if front else ""
+
     def location(self) -> str:
         front = user32.GetForegroundWindow()
         address = self._address()
@@ -533,6 +537,21 @@ class Desktop:
                 return False
             time.sleep(0.2)
 
+    def _type_with_shift(self, text: str):
+        """Capitals and signs like _ are normally sent as text instead of keys, which apps that draw themselves ignore."""
+        for letter in text:
+            found = user32.VkKeyScanW(ctypes.c_wchar(letter)) & 0xFFFF
+            if found >> 8 != 1:  # it needs no Shift, or this keyboard can't type it with Shift alone
+                self._keyboard.type(letter)
+                continue
+            key = KeyCode.from_vk(found & 0xFF)
+            capslock = letter.isalpha() and user32.GetKeyState(0x14) & 1  # Shift would then give a small letter
+            if capslock:
+                self._keyboard.tap(key)
+            else:
+                with self._keyboard.pressed(Key.shift):
+                    self._keyboard.tap(key)
+
     def _press(self, text):
         keys = keys_in(text)
         for key in keys:
@@ -690,11 +709,14 @@ class Desktop:
             box = self._focused()
             if box and box["password"]:
                 raise ValueError("That is a password box. The user must type it themselves.")
-            if a.get("replace"):
+            # Apps that draw their own window have no real text boxes, and there Ctrl+A can do something else.
+            draws_itself = bool(box) and box.get("kind") in (WINDOW, PANE)
+            if a.get("replace") and not draws_itself:
                 self._press("ctrl+a")
             for i in range(0, len(a["text"]), 40):  # a long text takes a while, so F9 must work during it
                 self._check_stop()
-                self._keyboard.type(a["text"][i:i + 40])
+                part = a["text"][i:i + 40]
+                self._type_with_shift(part) if draws_itself else self._keyboard.type(part)
             if a.get("press_enter"):
                 self._press("enter")
         elif name == "press_key":

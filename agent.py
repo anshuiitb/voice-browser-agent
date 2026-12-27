@@ -49,6 +49,7 @@ class State(TypedDict, total=False):
     final: str                   # what to tell the user if they all go well
     added: str                   # what the user said while an action was waiting
     tried: dict                  # how often each action was tried in each situation
+    stuck: int                   # how often it was told to try another way
 
 
 def image(png: bytes) -> dict:
@@ -58,6 +59,12 @@ def image(png: bytes) -> dict:
 def about(view: dict) -> dict:
     return {"controls": view["controls"], "something_is_moving": view["moving"],
             "page_problem": view["problem"]}
+
+
+def app_of(screen, url: str) -> str:
+    """The website or program being used, which is what the brain keeps notes about."""
+    site = re.match(r"https?://(?:www\.)?([^/:?# ]+)", url)
+    return site[1] if site else getattr(screen, "program", lambda: "")()
 
 
 def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
@@ -83,6 +90,14 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
     brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask().
     show(text) is told each action, just before it happens.
     hear() returns anything the user said since it was last called, and may raise to stop the task."""
+
+    max_steps = getattr(brain, "max_steps", MAX_STEPS)
+
+    def ended(answer):
+        """Tell the brain, so it can learn from a task that went wrong too."""
+        if hasattr(brain, "finished"):
+            brain.finished(answer)
+        return answer
 
     def note(state, *step):
         if recorder:
@@ -115,13 +130,14 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
 
     def act(state: State) -> State:
         results, view, tried, added = [], state["view"], dict(state.get("tried", {})), ""
+        stuck = state.get("stuck", 0)
         batch, off_plan, url = state.get("batch"), "", screen.location()
 
         def answer(call, outcome):
             results.append({
                 "type": "function_result", "name": call.name, "call_id": call.id,
                 "result": [
-                    {"type": "text", "text": json.dumps({"url": url, **outcome, **about(view)})},
+                    {"type": "text", "text": json.dumps({"url": url, "app": app_of(screen, url), **outcome, **about(view)})},
                     image(view["png"]),
                 ],
             })
@@ -149,13 +165,22 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
                 continue
             if call.name == "drag":
                 args["onto"] = screen.what_is_at(dict(zip("xy", args["path"][-1])))
-            now = situation(view, url, call.name, args, hit)
-            tried[now] = tried.get(now, 0) + 1
+            # Several actions planned together count as one, as nobody has looked at the screen in between.
+            now = situation(view, url, call.name, args, hit) + (tuple(
+                json.dumps([c.name, c.arguments], default=str) for c in state["calls"][1:]) if batch else ())
+            tried[now] = tried.get(now, 0) + (not batch or i == 0)
             limit = MAX_WAITS if call.name in ("wait", "take_screenshot") else MAX_REPEATS
             if tried[now] > limit:
                 note({"view": view}, call.name, args, hit, {"error": "stopped: going in circles"})
+                stuck += 1
+                if stuck <= getattr(brain, "changes_course", 0):
+                    off_plan = ("you already did exactly this on this same screen and it didn't help. "
+                                "Work out why, then try a completely different way")
+                    answer(call, {"error": f"not done, as {off_plan}", "screen_changed": False})
+                    continue
                 says = f' The page says: "{view["problem"]}"' if view["problem"] else ""
-                return {"calls": [], "answer": f"I kept trying the same thing and it isn't working, so I stopped.{says}"}
+                return {"calls": [], "answer": ended(f"I tried several ways and couldn't get it to work, so I stopped.{says}" if stuck > 1 else
+                                                     f"I kept trying the same thing and it isn't working, so I stopped.{says}")}
             outcome = {}
             safety = args.get("safety_decision")  # only Gemini sends this, and Google requires asking then
             why = (why_ask(call.name, args, hit, state["task"])
@@ -196,15 +221,15 @@ def build_agent(brain, screen, confirm, recorder=None, show=print, hear=lambda: 
                     and not view["problem"] and not NEEDS_A_LOOK.search(url) and not screen.human_check()):
                 brain.finished(state["final"])
                 return {"calls": [], "answer": state["final"], "view": view}
-        return {"message": results, "view": view, "tried": tried, "added": added}
+        return {"message": results, "view": view, "tried": tried, "added": added, "stuck": stuck}
 
     def after_think(state: State):
         if not state["calls"]:
             return END
-        return "act" if state["steps"] < MAX_STEPS else "give_up"
+        return "act" if state["steps"] < max_steps else "give_up"
 
     def give_up(state: State) -> State:
-        return {"answer": f"Stopped after {MAX_STEPS} steps without finishing."}
+        return {"answer": ended(f"Stopped after {max_steps} steps without finishing.")}
 
     graph = StateGraph(State)
     graph.add_node("think", think)
@@ -221,9 +246,10 @@ def run_task(agent, screen, task: str) -> str:
     with span("task") as numbers:
         with span("look"):
             view = screen.observe()
+        url = screen.location()
         start = {"task": task, "view": view, "message": [
             {"type": "text", "text": task}, image(view["png"]),
-            {"type": "text", "text": json.dumps({"url": screen.location(), **about(view)})}]}
-        end = agent.invoke(start, {"recursion_limit": MAX_STEPS * 2 + 5})
+            {"type": "text", "text": json.dumps({"url": url, "app": app_of(screen, url), **about(view)})}]}
+        end = agent.invoke(start, {"recursion_limit": 1000})
         numbers["steps"] = end["steps"]
         return end["answer"]

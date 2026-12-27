@@ -314,3 +314,23 @@ def test_clicks_in_different_places_are_not_repeats_in_apps_that_draw_themselves
     assert not same(blank, here, blank, there, "area: Blender") and same(blank, here, blank, here, "area: Blender")
     assert not same(blank, here, {**blank, "png": b"2"}, here, "area: Blender")  # something changed, so it isn't stuck
     assert same(listed, here, {**listed, "png": b"2"}, there, "button: Play")  # still caught for real controls
+
+
+def test_the_same_key_twice_in_a_plan_is_not_being_stuck(screen):
+    g = Planner([call("press_key", key="shift")] * 5, [say("ok")])
+    assert run_task(build_agent(g, screen, lambda _: False), screen, "x") == "ok"
+    assert not any("error" in result(g, 1, i) for i in range(5))
+
+
+def test_told_to_try_another_way_before_giving_up(screen):
+    again = [call("click", x=20, y=20)]
+    g = Planner(again)
+    g.changes_course = 2
+    assert "tried several ways" in run_task(build_agent(g, screen, lambda _: False), screen, "x")
+    assert "different way" in result(g, 3, 0)["error"] and len(g.sent) == 5 and len(g.ended) == 1
+
+
+def test_the_brain_knows_which_site_it_is_on():
+    from agent import app_of
+    assert app_of(None, 'https://www.youtube.com/watch in the window "x"') == "youtube.com"
+    assert app_of(NS(program=lambda: "blender"), '"Untitled - Blender"') == "blender" and app_of(NS(), "file:///x") == ""

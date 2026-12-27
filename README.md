@@ -61,9 +61,15 @@ hold, dragging (files, sliders, chess pieces, selecting, drawing), scrolling eve
 shortcuts. The local model only clicks, types, scrolls and presses keys, as more choices confuse it.
 It acts on one screenshot at a time, so fast games are beyond it.
 
-**Blender:** say "open Blender and make a robot". Claude writes a short modelling script and runs it in your open Blender
-window, instead of clicking hundreds of times. Ctrl+Z undoes it. The script can only model: `blender.py` refuses anything
-that touches files, the internet or settings, and it asks before deleting things from your scene.
+**Big jobs:** say "make a robot in Blender" or "draw a house in Paint". Claude notices that it's a big job, thinks longer, plans the
+parts, works by hand with the mouse, menus and shortcuts, and checks its own result before it says it's done. This takes a few minutes and uses more of
+your plan. If something doesn't work, it tries another way, up to three times, before it stops. In Blender you can also say
+"with a script", which is much faster. `blender.py` refuses scripts that touch files, the internet or settings.
+
+**It learns:** after a task that took some trying, Claude writes down what worked and what didn't in that app or website, and reads it next
+time. If you stop or correct it, it learns from that too. The notes are in `notes/`, one short list for each app, only on this computer. Read them,
+change them, or delete them to start again. They are only hints: they can't switch off the questions below. This works with Claude,
+not with the local model or Gemini.
 
 ## The separate browser
 

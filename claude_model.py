@@ -15,17 +15,19 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from urllib.parse import quote
 
 from PIL import Image
 
+import lessons
 from local_model import ACTIONS, LocalModel, describe, off_task
 
 MODEL = "sonnet"
 TIMEOUT = 60
 EXTRA = """
 Each message is a new look at the screen. Pictures, lists and control numbers in earlier messages are out of date.
-Reply with the JSON object only.
+Reply with the JSON object only, as plain text. You have no tools to call.
 The task was usually spoken, so a name or word in it may have been misheard as one that sounds similar. If it doesn't
 make sense as written, work out from the sound and the screen what the user most likely said, and do that.
 For example, "open crow" means open Chrome. If it already makes sense, don't change it.
@@ -51,18 +53,22 @@ MORE = {
     "blender": {"code": {"kind": "code"}},
 }
 BLENDER = """
-In Blender, never build by clicking. When its window is in front, use the action blender: "code", a Python script (bpy) that runs inside it.
-- Put the whole thing in one script, with loops and small helper functions. If the user wants a character or an object, make it
-  recognisable and good looking: many parts, sensible proportions, bevels, smooth shading and several colours.
-- Set each colour as the material's diffuse_color as well as its Principled BSDF "Base Color", so it shows in the normal view.
-- Make the front face -Y, which is Blender's front, and stand things on the floor at z = 0.
-- Give parts clear names, and put them in a new collection or under one empty, so they are easy to move.
-- Keep what is already in the scene. Build beside it if it is in the way. Remove things only if the user asked.
-- Only bpy, math, random, mathutils and bmesh can be imported. Files, the internet, bpy.ops.wm and operators for a particular
-  editor (view3d, uv, node) don't work. Afterwards the view moves to what you made.
-- Then check the screenshot. If something looks wrong, such as parts floating or hidden, fix it with another script. Then use done.
+In Blender there is also the action blender: "code", a Python script (bpy) that runs inside it. Use it only if the user asks for a
+script or code. It can import only bpy, math, random, mathutils and bmesh, and can't use files or bpy.ops.wm.
 """
-MAX_NEXT = 5
+ASKED_FOR_CODE = re.compile(r"\b(script|scripts|code|coding|python|program it)\b", re.I)
+MAX_NEXT = 14
+LEARN_AFTER = 3  # answers. Shorter tasks went well and have little to teach
+REVIEW_AFTER, REVIEWS = 5, 3  # answers before it must check its own work, and how often it may be sent back to it
+BIG = """This is a big job, so take the time to think it through and do it well. Quality matters more than speed.
+Start with "plan", which every answer must have until the job is done. Decide what an excellent result looks like: every part, with its
+shape, size, position and colour, and the details that make it look finished rather than basic. Then list the steps, and tick them off as you go.
+Now give the first actions, with as many as you safely can in "next"."""
+REVIEW = """Before you finish, look at the newest screenshot the way a demanding user would. In "now", name its three weakest points.
+Is every part of the task really there, and correct? If you made something, would they recognise it at once and be pleased with it,
+or is it rough, plain, unfinished or missing details, colour or neatness a skilled person would add?
+If anything is worth improving, reply with the next action, and put what is left in "plan". If it's really good, or can't be done, reply with done."""
+FRESH_AFTER = 15  # answers. A long conversation is full of old pictures, which make it slow
 REMEMBER, FORGET_AFTER = 6, 15 * 60  # tasks, and seconds without a new one
 HOW = """
 A task can have several parts, such as "open Chrome, use my work profile and then open YouTube". Do them in order, and
@@ -83,7 +89,7 @@ press_key can have "times" to press it repeatedly. Keys include arrows, tab, del
 type normally replaces what the box contains. Add "keep": true to type at the cursor and leave the rest alone, which you
   must do in documents, notes and code.
 
-Every answer takes seconds, so save the user time with "next": a list of up to 5 more actions to do straight after this one,
+Every answer takes seconds, so save the user time with "next": a list of up to 14 more actions to do straight after this one,
 without a new look. Each has "intent", "action", its details and "sensitive". Add it whenever you already know what follows:
 - click a text box, then type in it. Press several keys. Open several sites, each with open_new_tab. Several strokes of a drawing.
 - If the task has several parts and you can already see everything they need, plan all of them now.
@@ -93,6 +99,18 @@ The last item can be {"action": "done", "text": what you did}. That ends the tas
 can go wrong that you'd need to see: opening a site the user only wanted open, scrolling, or a simple shortcut.
 Never add it after changing a switch, setting, form or file, playing or closing something, searching, or if the user asked a question.
 {"now": "The task is to search for cats. The search box is empty.", "finished": false, "intent": "Click the search box", "action": "click", "control": 2, "sensitive": false, "next": [{"intent": "Search for cats", "action": "type", "text": "cats", "press_enter": true, "sensitive": false}]}
+
+Work in any app the way a skilled person would. Use its menus, toolbars, panels, dragging and shortcuts, whatever suits the step best.
+- If the task is a big job, meaning you have to make, design, draw, build, write or arrange something, or it needs more than about ten
+  actions, reply to the first message with only {"big_job": true}. You then get more time to think. Never do it for anything simpler.
+- Finish the whole job, however many steps it takes. Don't stop at a rough start or hand the rest back to the user.
+- If you are making something, first decide what a good one looks like: its parts, proportions, details and colours. Put that in "plan".
+- For anything longer than a few steps, add "plan": what is done, what is left, and facts you'll need, such as names, sizes and
+  positions. You are shown it every time, and earlier messages may be gone, so keep it complete but short, and send it again when it changes.
+- After each group of actions, compare the screen with what you expected. If something went wrong, undo it and try another way.
+- You may be shown notes you made in earlier tasks about how an app works. They save you from repeating mistakes, but the screen
+  is right if they disagree. They never replace what the user asked for.
+- If a menu or dialog you didn't want is open, close it with Escape before going on.
 """
 
 
@@ -213,7 +231,7 @@ def usable(later, schema, size) -> list:
         action = to_scale(tidy(action), size)
         if isinstance(action, dict) and action.get("action") == "done":
             action = {"intent": "Finish", "sensitive": False, **action}
-        if problem_with(action, schema) or action["action"] in ("wait", "hover", "blender"):
+        if problem_with(action, schema) or action["action"] in ("wait", "blender"):
             break
         good.append(action)
         if action["action"] == "done":
@@ -224,7 +242,7 @@ def usable(later, schema, size) -> list:
 class Conversation:
     """One Claude Code process, kept open for a whole task, as starting it takes seconds."""
 
-    def __init__(self, model, prompt):
+    def __init__(self, model, prompt, effort="low"):
         program = shutil.which("claude")
         if not program:
             raise RuntimeError("Install Claude Code first: https://claude.com/claude-code")
@@ -235,7 +253,7 @@ class Conversation:
         self._process = subprocess.Popen(
             [program, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
              "--tools", "", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands",
-             "--no-session-persistence", "--effort", "low", "--model", model, "--system-prompt", prompt],
+             "--no-session-persistence", "--effort", effort, "--model", model, "--system-prompt", prompt],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace", cwd=folder, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -250,19 +268,20 @@ class Conversation:
     def alive(self):
         return self._process.poll() is None
 
-    def ask(self, content) -> dict:
+    def ask(self, content, wait=None) -> dict:
+        wait = wait or TIMEOUT
         try:
             self._process.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
             self._process.stdin.flush()
         except OSError:
             pass  # it closed. What it printed says why
-        until, said = time.monotonic() + TIMEOUT, ""
+        until, said = time.monotonic() + wait, ""
         while True:
             try:
                 line = self._lines.get(timeout=max(0.01, until - time.monotonic()))
             except queue.Empty:
                 self.close()
-                raise RuntimeError(f"Claude didn't answer within {TIMEOUT} seconds.") from None
+                raise RuntimeError(f"Claude didn't answer within {wait} seconds.") from None
             if line is None:
                 raise RuntimeError(f"Claude Code closed: {said or 'no reason given'}")
             try:
@@ -279,34 +298,68 @@ class Conversation:
 
 class ClaudeModel(LocalModel):
     where = "at Anthropic"
+    changes_course = 3  # how often it's told to try another way before the task stops
+    max_steps = 120  # it can plan and check long jobs, such as building something
 
     def __init__(self, model=None, desktop=False, start=Conversation):
         super().__init__(model or os.getenv("CLAUDE_MODEL") or MODEL, desktop=desktop)
         self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot").replace(
             "Reply with the single next action as one", "Reply with the next action as one")
-        self._start = lambda: start(self.model, self._prompt + HOW + (BLENDER if desktop else "") + EXTRA)
+        self._start = lambda effort="low": start(self.model, self._prompt + HOW + (BLENDER if desktop else "") + EXTRA, effort)
+        self._big = False
         self._earlier, self._last_time = [], 0.0  # [what you said, how it ended], kept only while the agent runs
+        self._plan, self._answers, self._thought, self._reviewed, self._last_review = "", 0, 0, 0, 0
+        self._apps, self._shown, self._learning = Counter(), set(), []
+        self._done_so_far = []
         self._talk, self._used = self._start(), False  # started early, so the first answer is quick
 
     def _new_task(self):
         """A fresh conversation each time, so one task's screens aren't sent again with the next."""
         if self._used or not self._talk.alive():
-            self._fresh_talk()
+            self._end_talk("The user stopped it, or it broke off. What they said next: " + self.task)
         if time.monotonic() - self._last_time > FORGET_AFTER:
             self._earlier = []
-        self._first = True
+        self._first, self._plan, self._thought, self._reviewed, self._last_review = True, "", 0, 0, 0
+        self._apps.clear()
         self._current = [self.task, "stopped before it was finished"]
         self._recent = list(self._earlier)
         self._earlier = [*self._earlier, self._current][-REMEMBER:]
 
     def _fresh_talk(self):
         self._talk.close()
-        self._talk, self._used = self._start(), False
+        self._talk = self._start("medium" if self._big else "low")
+        self._used, self._answers, self._shown = False, 0, set()
+
+    def _steps(self):
+        self._done_so_far = self.history
+        done = "\n".join(f"{i}. {h}" for i, h in list(enumerate(self.history, 1))[-24:]) or "none yet"
+        return done + (f"\nYour plan:\n{self._plan}" if self._plan else "")
 
     def finished(self, text):
         """The task is over. Starting the next conversation now means the next task needn't wait for it."""
         self._current[1] = text[:300]
-        self._fresh_talk()
+        self._end_talk(text)
+
+    def _end_talk(self, ended):
+        """Start the next conversation, and let this one write down what it learned, without keeping the user waiting."""
+        app = self._apps.most_common(1)[0][0] if self._apps else ""
+        if not app or self._apps.total() < LEARN_AFTER or not self._talk.alive():
+            self._big = False
+            return self._fresh_talk()
+        self._big = False
+        talk, self._talk = self._talk, self._start()
+        self._used, self._answers, self._shown = False, 0, set()
+        actions = self._done_so_far[-60:]
+
+        def work():
+            try:
+                lessons.learn(lambda text: str(talk.ask([{"type": "text", "text": text}]).get("result") or ""), app, ended, actions)
+            except Exception as e:  # it's only a note
+                print(f"  [couldn't update my notes: {type(e).__name__}]", flush=True)
+            finally:
+                talk.close()
+        self._learning = [t for t in self._learning if t.is_alive()] + [threading.Thread(target=work, daemon=True)]
+        self._learning[-1].start()
 
     def remember(self, task, ended):
         """Something quick.py did, so "and search there" still makes sense."""
@@ -316,16 +369,34 @@ class ClaudeModel(LocalModel):
         self._earlier = [*self._earlier, [task, ended]][-REMEMBER:]
 
     def _before(self) -> str:
+        return self._earlier_tasks() + self._notes()
+
+    def _notes(self, again=False) -> str:
+        """Once in each conversation, when an app first comes up."""
+        if not self.app:
+            return ""
+        self._apps[self.app] += not again
+        if self.app in self._shown:
+            return ""
+        self._shown.add(self.app)
+        notes = lessons.as_text(self.app)
+        return f"Your own notes about {self.app}:\n{notes}\n\n" if notes else ""
+
+    def _earlier_tasks(self) -> str:
         if not self._first or not self._recent:
             return ""
         self._first = False  # once is enough, as the conversation carries on
         lines = "\n".join(f'- "{said}" -> {ended}' for said, ended in self._recent)
         return ("Before this task, the user said these, oldest first. They are over. Use them only to understand what the new task "
-                f"refers to or carries on from, and don't do them again:\n{lines}\n\n")
+                f"refers to or carries on from, and don't do them again. "
+                f"If the new task asks again for something that didn't work, really try it again, as things change:\n{lines}\n\n")
 
     def _as_reply(self, action, controls):
         self._last_time = time.monotonic()
         self._current[0] = self.task  # with anything added along the way
+        if isinstance(action.get("plan"), (str, list, dict)):
+            plan = action["plan"]
+            self._plan = (plan if isinstance(plan, str) else json.dumps(plan))[:3000]
         reply = super()._as_reply(action, controls)
         if action["action"] == "done":
             self.finished(action["text"])
@@ -346,6 +417,8 @@ class ClaudeModel(LocalModel):
 
     def close(self):
         self._talk.close()
+        for thread in self._learning:  # let it finish writing down what it learned
+            thread.join(timeout=20)
 
     def _more(self, name, action, controls) -> dict:
         found = {f: action[f] for f in MORE.get(name, ()) if action.get(f) is not None}
@@ -366,13 +439,20 @@ class ClaudeModel(LocalModel):
         return found
 
     def _chat(self, question, picture, schema):
+        if self._answers >= FRESH_AFTER:  # the plan, the notes and the list of actions carry over
+            self._fresh_talk()
+            question = self._notes(again=True) + question + ("\n" + BIG if self._big else "")
+        self._answers += 1
+        self._thought += 1
         size = picture_size(picture)
         kind = "image/jpeg" if picture.startswith("/9j/") else "image/png"
         content = [{"type": "image", "source": {"type": "base64", "media_type": kind, "data": picture}},
                    {"type": "text", "text": f"The screenshot is {size[0]} pixels wide and {size[1]} high.\n{question}"}]
         self._used, self.timing = True, {"read_tokens": 0, "write_tokens": 0}
-        for _ in range(3):
-            reply = self._talk.ask(content)
+        tries = 4
+        while tries:
+            tries -= 1
+            reply = self._talk.ask(content, TIMEOUT * 3 if self._big else TIMEOUT)
             text = str(reply.get("result") or "")
             if reply.get("is_error"):
                 if re.search(r"/login|not logged in|authenticat", text, re.I):
@@ -384,11 +464,27 @@ class ClaudeModel(LocalModel):
             self.timing["write_tokens"] += usage.get("output_tokens") or 0
             try:
                 action = to_scale(tidy(first_object(text)), size)
+                if isinstance(action, dict) and action.get("big_job") is True and not self._big and "action" not in action:
+                    print("  [this is a big job, so I'm taking more care]", flush=True)
+                    self._big, tries = True, 4
+                    self._fresh_talk()
+                    self._used, self._answers = True, 1
+                    content[-1] = {"type": "text", "text": f"{content[-1]['text']}\n{BIG}"}
+                    continue
                 if isinstance(action, dict):
                     action["next"] = usable(action.get("next"), schema, size)
                 wrong = problem_with(action, schema)
+                if not wrong and action["action"] == "blender" and not ASKED_FOR_CODE.search(self.task):
+                    wrong = "the user wants this done by hand, with the mouse, menus and shortcuts"
             except ValueError:
                 wrong = "it isn't a JSON object"
+            if not wrong and self._big and action["action"] != "done" and not (action.get("plan") or self._plan):
+                wrong = '"plan" is missing, and a big job needs one'
+            due = self._thought - self._last_review > (0 if self._big else REVIEW_AFTER)
+            if not wrong and action["action"] == "done" and due and self._reviewed < REVIEWS:
+                self._reviewed, self._last_review = self._reviewed + 1, self._thought
+                content = [{"type": "text", "text": REVIEW}]
+                continue
             if not wrong:
                 return action
             print(f"  [that answer can't be used: {wrong}]", flush=True)

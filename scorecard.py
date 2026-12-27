@@ -9,11 +9,13 @@ Uses the small pages in test_pages/, so nothing real is clicked. Each task is ma
 by the page's final state, not by what the model says it did.
 """
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import apps
 import browser
+import lessons
 from agent import build_agent, run_task
 from browser import Browser
 from claude_model import ClaudeModel
@@ -64,6 +66,7 @@ CLAUDE_TASKS = [
 
 
 def main(only="", desktop=False, claude=False):
+    lessons.FOLDER = Path(tempfile.mkdtemp())  # so every run starts equal, and test pages don't fill your notes
     brain, timings = (ClaudeModel if claude else LocalModel)(desktop=desktop), save_timings()
     screen, passed, started = Browser(headless=not desktop, start_url="about:blank"), 0, time.time()
     hands = screen

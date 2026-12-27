@@ -298,3 +298,20 @@ def test_blender_scripts_only_run_in_blender_and_ask_before_deleting(screen):
     assert not screen.needs_ok("blender", {"code": build, "task": "make a robot"})
     assert screen.needs_ok("blender", {"code": delete, "task": "make a robot"})
     assert not screen.needs_ok("blender", {"code": delete, "task": "delete the cube and make a robot"})
+
+
+@pytest.mark.parametrize("kind, direct", [(desktop.PANE, False), (50004, True)])  # 50004 is a real text box
+def test_capitals_are_real_keys_in_apps_that_draw_themselves(screen, monkeypatch, kind, direct):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def pressed(key):
+        screen.did.append("shift down")
+        yield
+        screen.did.append("shift up")
+    monkeypatch.setattr(screen, "_focused", lambda: {"kind": kind, "password": False, "name": ""})
+    monkeypatch.setattr(desktop.user32, "GetKeyState", staticmethod(lambda _: 0), raising=False)
+    monkeypatch.setattr(desktop.user32, "VkKeyScanW", staticmethod(lambda c: 0x100 | ord(c.value) if c.value.isupper() else ord(c.value)), raising=False)
+    screen._keyboard.pressed, screen._keyboard.tap = pressed, lambda key: screen.did.append(key.vk)
+    screen.execute("type", {"text": "a4B"})
+    assert screen.did[-1:] == ["a4B"] if direct else screen.did[-5:] == ["a", "4", "shift down", 0x42, "shift up"]

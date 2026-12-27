@@ -23,7 +23,7 @@ class Fake:
     def close(self):
         self.closed = True
 
-    def ask(self, content):
+    def ask(self, content, wait=60):
         self.sent.append(content)
         reply = self.replies.pop(0)
         return reply if "result" in reply else {"result": json.dumps(reply), "usage": {"input_tokens": 5, "output_tokens": 2}}
@@ -37,8 +37,9 @@ def screenshot_size(monkeypatch):
 def claude(*replies, **options):
     replies, started = list(replies), []
 
-    def start(model, prompt):
+    def start(model, prompt, effort="low"):
         started.append(Fake(replies))
+        started[-1].effort = effort
         started[-1].prompt = prompt
         return started[-1]
     return ClaudeModel(start=start, **options), started
@@ -60,7 +61,7 @@ def test_bad_answer_gets_one_more_chance_and_is_never_pressed():
     assert m.ask(input=START).steps[0].arguments["x"] == 30
     assert '"control"' in started[0].sent[1][0]["text"]
     with pytest.raises(RuntimeError, match="couldn.t be used"):
-        claude(*[{"result": "no"}] * 3)[0].ask(input=START)
+        claude(*[{"result": "no"}] * 4)[0].ask(input=START)
 
 
 @pytest.mark.parametrize("change", [
@@ -212,7 +213,7 @@ def test_several_actions_in_one_answer():
 
 @pytest.mark.parametrize("later, kept", [
     ([{**TYPE, "sensitive": True}, END], 1), ([{**CLICK, "control": 99}, TYPE], 1), (["x", TYPE], 1), ([{"action": "wait"}], 1),
-    ([TYPE, {"action": "run_code"}, END], 2), ([END, TYPE], 1), ([TYPE] * 9, 6), ("nonsense", 1)])
+    ([TYPE, {"action": "run_code"}, END], 2), ([END, TYPE], 1), ([TYPE] * 30, 15), ("nonsense", 1)])
 def test_later_actions_get_the_same_checks(later, kept):
     m, _ = claude({**CLICK, "next": later})
     reply = m.ask(input=START)
@@ -231,3 +232,49 @@ def test_a_click_with_a_key_held_keeps_the_key():
     name, args = act(action="click", control=2, hold="ctrl")
     assert (name, args["hold"], args["x"]) == ("mouse_click", "ctrl", 500)
     assert act(action="type", text="eggs", keep=True)[1]["press_enter"] is False
+
+
+def test_a_long_task_keeps_its_plan_in_a_fresh_conversation(monkeypatch):
+    monkeypatch.setattr(claude_model, "FRESH_AFTER", 2)
+    m, started = claude({**CLICK, "plan": "body done, head left"}, CLICK, CLICK)
+    reply = m.ask(input=START)
+    for _ in range(2):
+        reply = m.ask(input=result(), previous_interaction_id=reply.id)
+    assert started[0].closed and len(started[1].sent) == 1
+    text = started[1].sent[0][1]["text"]
+    assert "body done, head left" in text and "1. click" in text and "2. click" in text
+
+
+def test_blender_scripts_only_if_you_ask_for_code():
+    script = {"intent": "x", "action": "blender", "code": "import bpy"}
+    m, started = claude(script, TYPE)
+    assert m.ask(input=[{**START[0], "text": "make a robot"}, *START[1:]]).steps[0].name == "type"
+    assert "by hand" in started[0].sent[1][0]["text"]
+    m, _ = claude(script)
+    assert m.ask(input=[{**START[0], "text": "make a robot with a python script"}, *START[1:]]).steps[0].name == "blender"
+
+
+def test_a_long_task_is_checked_before_it_ends(monkeypatch):
+    monkeypatch.setattr(claude_model, "REVIEW_AFTER", 1)
+    m, started = claude(TYPE, DONE, TYPE, DONE)
+    reply = m.ask(input=START)
+    reply = m.ask(input=result(), previous_interaction_id=reply.id)
+    assert reply.steps[0].name == "type" and "demanding user" in started[0].sent[2][0]["text"]  # it found more to do
+    assert m.ask(input=result(), previous_interaction_id=reply.id).steps[0].type == "model_output"
+    m, started = claude(DONE)
+    m.ask(input=START)
+    assert len(started[0].sent) == 1  # short tasks end at once
+
+
+def test_a_big_job_gets_more_thought_and_must_have_a_plan():
+    m, started = claude({"big_job": True}, TYPE, {**TYPE, "plan": ["head", "body"]}, DONE, TYPE, DONE, DONE, DONE)
+    reply = m.ask(input=[{**START[0], "text": "make a robot"}, *START[1:]])
+    assert reply.steps[0].name == "type" and [s.effort for s in started] == ["low", "medium"]
+    assert "Task: make a robot" in started[1].sent[0][1]["text"] and "excellent result" in started[1].sent[0][1]["text"]
+    assert "needs one" in started[1].sent[1][0]["text"]
+    reply = m.ask(input=result(), previous_interaction_id=reply.id)
+    assert "weakest" in started[1].sent[3][0]["text"] and reply.steps[0].name == "type"
+    while reply.steps[0].type != "model_output":
+        reply = m.ask(input=result(), previous_interaction_id=reply.id)
+    m.ask(input=START) if started[-1].replies else None
+    assert started[-1].effort == "low"  # the next task is quick again

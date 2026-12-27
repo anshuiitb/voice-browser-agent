@@ -229,7 +229,7 @@ class LocalModel:
         self._prompt = DESKTOP_PROMPT if desktop else BROWSER_PROMPT
         self.model, self._post = model, post
         self.task, self.history, self.requests, self.timing = "", [], 0, {}
-        self.problem, self.problem_tries = "", 0
+        self.problem, self.problem_tries, self.app = "", 0, ""
 
     def ask(self, input, previous_interaction_id=None, **_):
         """One step. Unlike Gemini, nothing is remembered elsewhere, so keep a short history here."""
@@ -248,6 +248,7 @@ class LocalModel:
             self.last_result = (f'\nResult of your last action: {meaning}. If that is what the user wants, '
                                 "the task is finished, so use done.\n") if meaning else ""
 
+        self.app = now.get("app", "")
         controls, problem = now["controls"], now.get("page_problem", "")
         self.problem_tries = self.problem_tries + 1 if problem and problem == self.problem else 0
         self.problem = problem
