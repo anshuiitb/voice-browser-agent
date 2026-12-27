@@ -147,3 +147,27 @@ def test_the_other_actions():
     assert act(action="type", text="eggs", press_enter=False)[1]["replace"] is True
     assert act(action="scroll", direction="right", amount=2, at=[200, 100])[1]["x"] == 100
     assert act(action="press_key", key="down", times=4)[1]["times"] == 4
+
+
+def test_remembers_recent_tasks_but_only_mentions_them_once(monkeypatch):
+    m, started = claude({**DONE, "text": "Chrome is open"}, CLICK, DONE, CLICK, DONE)
+
+    def asked(talk, step=0):
+        return started[talk].sent[step][1]["text"]
+    m.ask(input=[{**START[0], "text": "open chrome"}, *START[1:]])
+    assert "Before this task" not in asked(0)
+    first = m.ask(input=[{**START[0], "text": "now pause it"}, *START[1:]])
+    assert '- "open chrome" -> Chrome is open' in asked(1) and "Task: now pause it" in asked(1)
+    m.ask(input=result(), previous_interaction_id=first.id)
+    assert "Before this task" not in asked(1, 1)
+    m.ask(input=START)  # this one is never finished
+    m.ask(input=START)
+    assert '"pause the video" -> stopped before' in asked(3)
+
+
+def test_forgets_after_a_while(monkeypatch):
+    m, started = claude(DONE, DONE)
+    m.ask(input=START)
+    monkeypatch.setattr(claude_model, "FORGET_AFTER", -1)
+    m.ask(input=START)
+    assert "Before this task" not in started[1].sent[0][1]["text"]

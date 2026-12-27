@@ -257,7 +257,7 @@ class LocalModel:
         print(f"  [thinking with {self.model} {self.where}]", flush=True)
         started = time.time()
         ask = lambda: self._chat(  # noqa: E731
-            f"Address: {now['url']}\nControls on screen:\n" + ("\n".join(map(describe, controls)) or "none found") +
+            f"{self._before()}Address: {now['url']}\nControls on screen:\n" + ("\n".join(map(describe, controls)) or "none found") +
             f"\nMovement: {'something is moving, such as a playing video' if now['something_is_moving'] else 'nothing is moving'}"
             + self._about_problem() +
             f"\n\nTask: {self.task}\nActions so far:\n{self._steps()}\n{self.last_result}\nWhat is the next action?",
@@ -283,6 +283,10 @@ class LocalModel:
         reply = self._as_reply(action, controls)
         reply.timing = self.timing
         return reply
+
+    def _before(self) -> str:
+        """What happened in earlier tasks. Only claude_model.py remembers."""
+        return ""
 
     def _schema(self, controls):
         return schema_for(controls)
@@ -326,6 +330,8 @@ class LocalModel:
         if "error" in result:
             return f" -> FAILED: {result['error']}"
         text = " -> done"
+        if "window_closed" in result:
+            text += f". {result['window_closed']}"
         if "opened_app" in result:
             return f"{text}, the app {result['opened_app']} is open (window: {result['its_window']})"
         if "closed_tab" in result:

@@ -205,3 +205,56 @@ def test_holding_a_key_has_the_same_limits_as_pressing_it(screen, monkeypatch):
     monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
     screen.front["program"] = "windowsterminal"
     assert screen.needs_ok("hold_key", {"key": "enter", "seconds": 0.1}) and screen.needs_ok("hold_key", {"key": "win+r"})
+
+
+@pytest.fixture
+def windows(screen, monkeypatch):
+    """Windows by number: which program, how many tabs. do(action) changes what is in front."""
+    screen.all = {1: ("msedge", 5)}
+    screen.front["program"] = "msedge"
+    desktop.user32.IsWindow = desktop.user32.IsWindowVisible = staticmethod(lambda h: (getattr(h, "value", h)) in screen.all)
+    monkeypatch.setattr(desktop, "program", lambda h: screen.all.get(h, ("", 0))[0])
+    monkeypatch.setattr(desktop.apps, "_windows", lambda: {h: str(h) for h in screen.all})
+    monkeypatch.setattr(screen, "_tabs", lambda: ["tab"] * screen.all.get(screen.front["window"], ("", 0))[1])
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+
+    def do(name, change):
+        monkeypatch.setattr(screen, "_run", lambda *_: change())
+        screen._looked_at = screen.front["window"]
+        return screen.execute(name, {"x": 1, "y": 1})
+    screen.do = do
+    return screen
+
+
+def test_opening_another_browser_with_fewer_tabs_does_not_stop_the_task(windows):
+    def chrome_opens():
+        windows.all[2] = ("chrome", 1)
+        windows.front["window"] = 2
+    assert windows.do("open_app", chrome_opens)["status"] == "ok"
+
+
+def test_choosing_a_profile_closes_the_chooser_and_carries_on(windows):
+    windows.all[2] = ("chrome", 0)
+    windows.front["window"] = 2
+
+    def pick():
+        del windows.all[2]
+        windows.all[3] = ("chrome", 1)
+        windows.front["window"] = 3
+    assert "window_closed" in windows.do("click", pick)
+
+
+def test_still_stops_if_a_window_closes_and_another_app_is_behind_it(windows):
+    windows.all[2] = ("notepad", 0)
+    windows.front["window"] = 2
+
+    def closes():
+        del windows.all[2]
+        windows.front["window"] = 1
+    with pytest.raises(Stopped, match="before touching anything else"):
+        windows.do("click", closes)
+
+
+def test_still_stops_if_a_tab_closes_by_accident(windows):
+    with pytest.raises(Stopped, match="A tab closed"):
+        windows.do("click", lambda: windows.all.update({1: ("msedge", 4)}))

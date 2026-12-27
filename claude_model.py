@@ -48,7 +48,12 @@ MORE = {
     "scroll": {"at": {**PLACE, "optional": True}, "amount": {"kind": "whole", "from": 1, "to": 30, "optional": True}},
     "type": {"keep": {"kind": "yes/no", "optional": True}},
 }
+REMEMBER, FORGET_AFTER = 6, 15 * 60  # tasks, and seconds without a new one
 HOW = """
+A task can have several parts, such as "open Chrome, use my work profile and then open YouTube". Do them in order, one
+action at a time, and use done only when the last part is there. Opening the app is often just the first part.
+If Chrome or Edge shows its list of profiles, click the one the user named, now or earlier, or the first one if they didn't.
+If a browser is already open with another profile, use the profile button near the top right of its window to switch.
 You also have the rest of the mouse and keyboard. A place is a control's number, or [x, y] in pixels of the screenshot.
 mouse_click: "at" (place), and if needed "button" (left, right or middle), "clicks" (2 for a double-click, 3 to select a
   paragraph), "hold" (keys kept down, such as "ctrl" or "ctrl+shift"), "seconds" (to press and hold).
@@ -203,6 +208,7 @@ class ClaudeModel(LocalModel):
         super().__init__(model or os.getenv("CLAUDE_MODEL") or MODEL, desktop=desktop)
         self._prompt = self._prompt.replace(SCALE, "in pixels of the screenshot")
         self._start = lambda: start(self.model, self._prompt + HOW + EXTRA)
+        self._earlier, self._last_time = [], 0.0  # [what you said, how it ended], kept only while the agent runs
         self._talk, self._used = self._start(), False  # started early, so the first answer is quick
 
     def _new_task(self):
@@ -210,6 +216,27 @@ class ClaudeModel(LocalModel):
         if self._used or not self._talk.alive():
             self._talk.close()
             self._talk, self._used = self._start(), False
+        if time.monotonic() - self._last_time > FORGET_AFTER:
+            self._earlier = []
+        self._first = True
+        self._current = [self.task, "stopped before it was finished"]
+        self._recent = list(self._earlier)
+        self._earlier = [*self._earlier, self._current][-REMEMBER:]
+
+    def _before(self) -> str:
+        if not self._first or not self._recent:
+            return ""
+        self._first = False  # once is enough, as the conversation carries on
+        lines = "\n".join(f'- "{said}" -> {ended}' for said, ended in self._recent)
+        return ("Before this task, the user said these, oldest first. They are over. Use them only to understand what the new task "
+                f"refers to or carries on from, and don't do them again:\n{lines}\n\n")
+
+    def _as_reply(self, action, controls):
+        self._last_time = time.monotonic()
+        self._current[0] = self.task  # with anything added along the way
+        if action["action"] == "done":
+            self._current[1] = action["text"]
+        return super()._as_reply(action, controls)
 
     def close(self):
         self._talk.close()

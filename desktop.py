@@ -409,19 +409,34 @@ class Desktop:
             closing = self._closes_window(name, args)  # you were asked about this one
             in_browser = bool(front) and program(front) in BROWSERS
             tabs = len(self._tabs()) if in_browser and name != "close_tab" else 0
+            owner, before = program(front) if front else "", set(apps._windows())
             extra = self._run(name, args) or {}
             time.sleep(0.7)  # let the app react
-            if tabs and not closing and name != "drag" and user32.IsWindow(ctypes.c_void_p(front)) and len(self._tabs()) < tabs:
+            # Only if the same window is still in front: another one can have fewer tabs.
+            if tabs and not closing and name != "drag" and user32.GetForegroundWindow() == front and len(self._tabs()) < tabs:
                 raise Stopped("A tab closed that I didn't mean to close, so I stopped. Ctrl+Shift+T brings it back.")
             gone = front and not (user32.IsWindow(ctypes.c_void_p(front)) and user32.IsWindowVisible(ctypes.c_void_p(front)))
             if gone and not closing and name not in ("open_app", "navigate", "open_new_tab"):
-                # Carrying on would act on whichever app is behind it.
-                raise Stopped("The window I was working in closed, so I stopped before touching anything else.")
+                # Some windows close once you've used them, such as Chrome's list of profiles. That's fine if the same
+                # program is in front next, or something new opened. If not, going on would act on whatever was behind it.
+                if not self._replaced(front, owner, before):
+                    raise Stopped("The window I was working in closed, so I stopped before touching anything else.")
+                extra["window_closed"] = f"It closed, and {window_title(user32.GetForegroundWindow())!r} is in front now"
             return {"status": "ok", **extra}
         except Stopped:
             raise
         except Exception as e:
             return {"error": str(e)[:500]}
+
+    def _replaced(self, closed, owner, before, wait=4) -> bool:
+        end = time.time() + wait
+        while True:
+            front = user32.GetForegroundWindow()
+            if front and front != closed and (program(front) == owner or front not in before and front in apps._windows()):
+                return True
+            if time.time() > end:
+                return False
+            time.sleep(0.2)
 
     def _press(self, text):
         keys = keys_in(text)

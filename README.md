@@ -33,6 +33,9 @@ listening, and starts whenever you pause. Press F8 again to stop listening, and 
 
 - **While it works, keep talking.** "And mute it" adds a step, and "no, the other one" corrects it.
 - **Say "stop"** to stop the task but keep listening.
+- **Say several things at once,** such as "open Chrome, use my work profile and then open YouTube".
+- **Refer back,** such as "and search for cats there". With Claude, it remembers your last 6 tasks and how they ended,
+  until you close the window or say nothing for 15 minutes. This is never saved to a file.
 - **If your speakers are playing,** start with "computer", as in "computer, skip the ad". Otherwise a video could
   give it orders. With headphones there's no need.
 - You can also click the box and type.
