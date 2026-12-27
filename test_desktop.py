@@ -315,3 +315,20 @@ def test_capitals_are_real_keys_in_apps_that_draw_themselves(screen, monkeypatch
     screen._keyboard.pressed, screen._keyboard.tap = pressed, lambda key: screen.did.append(key.vk)
     screen.execute("type", {"text": "a4B"})
     assert screen.did[-1:] == ["a4B"] if direct else screen.did[-5:] == ["a", "4", "shift down", 0x42, "shift up"]
+
+
+@pytest.mark.parametrize("arrives, corrected", [(True, 0), (False, 1)])
+def test_the_mouse_really_moves_and_ends_up_exactly_there(monkeypatch, arrives, corrected):
+    """Just placing the pointer makes apps like Paint ignore the next press."""
+    moves, placed, at = [], [], [(0, 0)]
+
+    def move(flags, x, y, *_):
+        moves.append((flags, x, y))
+        if arrives:
+            at[0] = (x * 3000 // 65536 - 1000, y * 1000 // 65536)
+    monkeypatch.setattr(desktop, "user32", type("U", (), {
+        "GetSystemMetrics": staticmethod(lambda i: {76: -1000, 77: 0, 78: 3000, 79: 1000}[i]), "mouse_event": staticmethod(move)}))
+    monkeypatch.setattr(desktop.Mouse, "_position_get", lambda _: at[0])
+    monkeypatch.setattr(desktop.Controller, "_position_set", lambda _, p: placed.append(p))
+    desktop.Mouse().position = (-300, 777)  # on a monitor to the left
+    assert len(moves) == 1 and moves[0][0] == 0xC001 and len(placed) == corrected

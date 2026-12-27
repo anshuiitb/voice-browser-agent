@@ -20,7 +20,7 @@ from PIL import Image, ImageGrab
 from pynput.keyboard import Controller as Keyboard
 from pynput.keyboard import Key, KeyCode
 from pynput.mouse import Button
-from pynput.mouse import Controller as Mouse
+from pynput.mouse import Controller
 
 import apps
 import blender
@@ -172,6 +172,18 @@ def runs_me(handle) -> bool:
         if pid == wanted and parents.get(pid, (0, ""))[1] != "explorer.exe":
             return True
     return False
+
+
+class Mouse(Controller):
+    """Moves the way a real mouse does. pynput only puts the pointer somewhere, and apps like Paint
+    then ignore the next press, as they never saw the mouse arrive."""
+    def _position_set(self, pos):
+        x, y = int(pos[0]), int(pos[1])
+        left, top, wide, high = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))  # all the monitors together
+        across, down = (int(((v - start) + 0.5) * 65536 / size) for v, start, size in ((x, left, wide), (y, top, high)))
+        user32.mouse_event(0x0001 | 0x4000 | 0x8000, across, down, 0, 0)  # move, on all monitors, to an exact place
+        if self._position_get() != (x, y):
+            super()._position_set((x, y))
 
 
 class Desktop:
