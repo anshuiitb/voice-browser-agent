@@ -11,7 +11,7 @@ import json
 import re
 from typing import Any, TypedDict
 
-from apps import asked_for
+from approvals import why_ask
 from browser import difference
 from timing import span
 from langgraph.graph import END, START, StateGraph
@@ -65,7 +65,7 @@ def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
 
 
 def build_agent(brain, screen, confirm, recorder=None):
-    """confirm(explanation) -> bool is asked before actions flagged as sensitive.
+    """confirm(explanation) -> bool is asked before the few things in approvals.py and needs_ok().
     brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask()."""
 
     def note(state, *step):
@@ -110,10 +110,9 @@ def build_agent(brain, screen, confirm, recorder=None):
                 says = f' The page says: "{view["problem"]}"' if view["problem"] else ""
                 return {"calls": [], "answer": f"I kept trying the same thing and it isn't working, so I stopped.{says}"}
             outcome = {}
-            safety = args.get("safety_decision")
-            if call.name == "open_app" and not asked_for(args.get("name", ""), state["task"]):
-                safety = safety or {"explanation": f"Open the app {args.get('name')!r}, which you didn't mention"}
-            why = screen.needs_ok(call.name, {**args, "task": state["task"]})
+            safety = args.get("safety_decision")  # only Gemini sends this, and Google requires asking then
+            why = (why_ask(call.name, args, hit, state["task"])
+                   or screen.needs_ok(call.name, {**args, "task": state["task"]}))
             if why:
                 safety = safety or {"explanation": why}
             if safety:

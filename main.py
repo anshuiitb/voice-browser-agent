@@ -86,8 +86,6 @@ def main(record=False, timed=False, browser=False):
                 if not task:
                     print("I didn't catch that.")
                     continue
-                if not typed and input("Run it? [Y/n] ").strip().lower() == "n":
-                    continue
                 recorder = Recorder(task) if record else None
                 screen.take_over()
                 try:

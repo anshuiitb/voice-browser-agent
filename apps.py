@@ -54,14 +54,6 @@ def find(wanted: str, names) -> str:
     raise ValueError(f"No app called {wanted!r} is installed. If it is a website, use navigate.")
 
 
-def asked_for(name: str, task: str) -> bool:
-    """Did the user name this app? If not, the idea may have come from a web page, so ask first."""
-    said = plain(task)
-    said = " ".join([said, *(full for short, full in ALSO_CALLED.items() if re.search(rf"\b{short}\b", said))])
-    words = [w for w in plain(name).split() if len(w) > 2 and w not in ("microsoft", "windows", "google", "the", "app")]
-    return any(w in said.split() or (len(w) > 4 and w in said.replace(" ", "")) for w in words or plain(name).split())
-
-
 def _windows() -> dict:
     user32, found = ctypes.windll.user32, {}
 

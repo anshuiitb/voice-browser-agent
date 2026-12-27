@@ -31,22 +31,22 @@ def test_reads_key_names():
         keys_in("banana")
 
 
-def test_asks_before_enter_could_send_something(screen):
-    assert "may send" in screen.needs_ok("type", {"text": "hi", "press_enter": True})
-    assert "may send" in screen.needs_ok("press_key", {"key": "Enter"})
-    assert not screen.needs_ok("type", {"text": "hi", "press_enter": False})
-    screen.front["box"] = {"name": "Address and search bar", "password": False}
-    assert not screen.needs_ok("type", {"text": "cats", "press_enter": True})
+@pytest.mark.parametrize("name, args, asks", [
+    ("type", {"text": "hi", "press_enter": True}, False), ("press_key", {"key": "Enter"}, False),
+    ("press_key", {"key": "ctrl+a"}, False), ("press_key", {"key": "win+d"}, False),
+    ("press_key", {"key": "win+r"}, True), ("hotkey", {"keys": ["Win", "X"]}, True),
+    ("press_key", {"key": "Delete"}, True), ("press_key", {"key": "Delete", "task": "delete this photo"}, False)])
+def test_only_powerful_keys_ask(screen, monkeypatch, name, args, asks):
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
+    assert bool(screen.needs_ok(name, args)) is asks
 
 
-@pytest.mark.parametrize("key, asks", [("win+r", True), ("alt+f4", True), ("Delete", True), ("ctrl+a", False), ("down", False)])
-def test_asks_before_powerful_keys(screen, key, asks):
-    assert bool(screen.needs_ok("press_key", {"key": key})) is asks
-
-
-def test_asks_before_typing_in_a_terminal(screen):
+def test_asks_before_running_a_command(screen):
     screen.front["program"] = "windowsterminal"
-    assert "run commands" in screen.needs_ok("type", {"text": "dir", "press_enter": False})
+    assert not screen.needs_ok("type", {"text": "dir", "press_enter": False})
+    for args in ({"text": "dir", "press_enter": True}, {"text": "dir\n"}):
+        assert "run commands" in screen.needs_ok("type", args)
+    assert "run commands" in screen.needs_ok("press_key", {"key": "Enter"})
 
 
 def test_never_types_into_a_password_box(screen):
@@ -80,7 +80,7 @@ def test_page_controls_come_before_the_toolbar(screen):
     assert [(c["number"], c["name"]) for c in found] == [(1, "Play"), (2, "Refresh"), (3, "New Tab")]
 
 
-def test_closing_a_whole_window_always_asks(screen, monkeypatch):
+def test_closing_a_whole_window_asks(screen, monkeypatch):
     monkeypatch.setattr(desktop.user32, "GetWindowRect", staticmethod(lambda _, box: setattr(box._obj, "right", 1000)), raising=False)
     monkeypatch.setattr(screen, "what_is_at", lambda a: "button: Play")
     screen._size = 1000, 1000
@@ -94,18 +94,18 @@ def test_closing_a_whole_window_always_asks(screen, monkeypatch):
 
 
 @pytest.mark.parametrize("task, asks", [
-    ("close the weather tab", False), ("close the music tab", True), ("close all tabs except weather", True)])
-def test_asks_if_the_tab_may_not_be_the_one_you_meant(screen, monkeypatch, task, asks):
-    monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
-    monkeypatch.setattr(screen, "_tabs", lambda: [{"name": "Weather today", "x": 10}, {"name": "Cats", "x": 20}])
-    assert bool(screen.needs_ok("close_tab", {"tab": "Weather today", "task": task, "x": 10})) is asks
+    ("close notepad", False), ("close this window", False), ("close the notepad tab", True),
+    ("close spotify", True), ("write a note in notepad", True)])
+def test_only_closes_the_window_you_named(screen, monkeypatch, task, asks):
+    monkeypatch.setattr(screen, "_closes_window", lambda *_: True)
+    monkeypatch.setattr(desktop, "window_title", lambda _: "Untitled - Notepad")
+    assert bool(screen.needs_ok("press_key", {"key": "alt+f4", "task": task})) is asks
 
 
-def test_asks_which_when_two_tabs_fit(screen, monkeypatch):
+def test_closing_tabs_asks_only_if_you_did_not_mention_closing(screen, monkeypatch):
     monkeypatch.setattr(screen, "_closes_window", lambda *_: False)
-    monkeypatch.setattr(screen, "_tabs", lambda: [{"name": "News", "x": 10}, {"name": "Sports news", "x": 20}])
-    why = screen.needs_ok("close_tab", {"tab": "Sports news", "task": "close the news tab", "x": 20})
-    assert "number 2 from the left" in why and "2 tabs fit" in why
+    assert not screen.needs_ok("close_tab", {"tab": "Weather", "task": "close all tabs except music"})
+    assert screen.needs_ok("close_tab", {"tab": "Weather", "task": "open the weather"})
 
 
 def test_stops_if_its_window_disappears(screen, monkeypatch):

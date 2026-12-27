@@ -74,17 +74,6 @@ def test_memory_is_cleared_between_tasks():
     assert len(sent) == 3
 
 
-@pytest.mark.parametrize("reply, asks", [
-    ({"intent": "Click the search box"}, False),
-    ({"intent": "Click Place order"}, True),
-    ({"action": "click", "control": 2, "intent": "Continue"}, True),  # the button's real name counts
-    ({"intent": "Click the button", "sensitive": True}, True),
-])
-def test_risky_actions_ask_first(reply, asks):
-    m, _ = model({"action": "click_at", "x": 1, "y": 1, **reply})
-    assert ("safety_decision" in m.ask(input=START).steps[0].arguments) is asks
-
-
 @pytest.mark.parametrize("failure, message", [
     (httpx.ConnectError("no"), "Ollama isn't running"), (404, "ollama pull")])
 def test_setup_problems_are_explained(failure, message):

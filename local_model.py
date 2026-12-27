@@ -222,12 +222,6 @@ WANTS_WINDOW = re.compile(r"^(?!.*\btabs?\b).*\b(minimi[sz]e|maximi[sz]e|restore
 
 NEW_TAB = re.compile(r"\b(new|another|separate|different) tab\b", re.I)
 
-# A small model can miss its own "sensitive" rule, so these words also ask you first.
-RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order|send|post|publish|"
-                   r"delete|remove|sign ?in|log ?in|sign ?up|password|accept|agree|submit|confirm|subscribe|unsubscribe|comment|reply|resign|transfer|deactivate|install|uninstall|shut ?down|restart|"
-                   r"sign ?out|log ?out|don.?t save|overwrite|(voice|video|start) call|leave|discard)\b", re.I)
-
-
 class LocalModel:
     where = "on this computer"
 
@@ -383,7 +377,6 @@ class LocalModel:
         args = {"intent": action["intent"], **{f: action[f] for f in ACTIONS[name]}}
         if name == "type":
             args["replace"] = True
-        about = action["intent"]
         if name in ("click", "close_tab"):
             number = args["control"]
             target = next(c for c in controls if c["number"] == number)
@@ -393,14 +386,10 @@ class LocalModel:
                 name = "close_tab"
             if name == "close_tab":
                 args["tab"] = target["name"]
-            elif target["kind"] != "link":  # link text is often just a headline
-                about += f" ({target['name']})"
         if name == "click_at":
             name = "click"
         if name == "scroll":
             args.update(x=500, y=500, magnitude_in_pixels=600)
-        if action["sensitive"] or RISKY.search(about):
-            args["safety_decision"] = {"decision": "require_confirmation", "explanation": about}
-        self.history.append(f"{name} {json.dumps({k: v for k, v in args.items() if k not in ('safety_decision', 'x', 'y')})}")
+        self.history.append(f"{name} {json.dumps({k: v for k, v in args.items() if k not in ('x', 'y')})}")
         step = SimpleNamespace(type="function_call", id=uuid4().hex, name=name, arguments=args)
         return SimpleNamespace(id=uuid4().hex, steps=[step])

@@ -55,7 +55,7 @@ def test_clicks_types_and_finishes(screen):
 
 @pytest.mark.parametrize("allowed", [True, False])
 def test_sensitive_action_needs_approval(screen, allowed):
-    risky = call("click", x=500, y=500, safety_decision={"decision": "require_confirmation", "explanation": "Buy"})
+    risky = call("click", x=500, y=500, safety_decision={"decision": "require_confirmation", "explanation": "Buy"})  # Gemini
     g = FakeGemini([risky], [say("Done")])
     answer = run_task(build_agent(g, screen, lambda _: allowed), screen, "buy")
     focused = screen.page.evaluate("document.activeElement.id")

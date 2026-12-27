@@ -1,0 +1,23 @@
+import pytest
+
+from approvals import why_ask
+
+
+@pytest.mark.parametrize("hit, task, asks", [
+    ("button: Sign in", "check my email", False), ("button: Subscribe", "play a song", False),
+    ("button: Accept", "open the news", False), ("button: Leave", "play chess", False),
+    ("button: Send", "send hi to mom", False), ("button: Send", "tell mom I'm late", False),
+    ("button: Send", "email mom that I'm late", False), ("button: Reply", "open Gmail and reply yes", False),
+    ("button: Send", "read my newest email", True), ("button: Send", "tell me what the last message says", True), ("button: Post", "open twitter", True),
+    ("button: Delete", "delete the old photo", False), ("button: Delete", "open the old photo", True),
+    ("button: Don't save", "close notepad", True), ("button: Install", "find a pdf reader", True),
+    ("button: Place your order", "place the order", True), ("button: Buy now", "buy the laptop stand", True),  # always
+    ("link: How to buy a house in ten steps", "read the news", False), ("a: Pay", "open my bill", True),
+    ("list item: Blog posts", "read the blog", False), ("button: Undelete", "open bin", False)])
+def test_asks_only_about_what_cannot_be_undone(hit, task, asks):
+    assert bool(why_ask("click", {"intent": "Click it"}, hit, task)) is asks
+
+
+def test_uses_the_models_words_when_a_button_has_no_name():
+    assert why_ask("click", {"intent": "Press the Delete icon"}, "area: (no name)", "open the photo")
+    assert not why_ask("type", {"intent": "Type delete"}, "", "x")

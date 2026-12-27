@@ -30,8 +30,7 @@ the agent works, and comes back when it needs an answer or is done.
 **To stop it:** press F9, or push the mouse into the top-left corner. It stops before its next action.
 Leave the mouse and keyboard alone while it works. It uses the main screen only.
 
-It opens apps by their Start menu names, asks first if you didn't name the app, and never opens uninstallers
-or scripts.
+It opens apps by their Start menu names, and never opens uninstallers or scripts.
 
 ## The separate browser
 
@@ -122,10 +121,17 @@ What you said, screenshots, page text, answers and error details are not, unless
 
 ## Safety
 
-The agent can act as you in any app you're signed in to. It asks before actions that look sensitive, such as
-buying, sending, deleting or signing in, before pressing Enter anywhere but a search or address box, and before
-typing in a terminal. It always asks before closing a whole window, closes tabs one at a time by name,
-and stops if the window it was working in disappears. It never types into password boxes, does nothing if another window pops up, and stops at
-"are you human?" checks. None of this is perfect, so watch it while it works.
+The agent can act as you in any app you're signed in to, and it starts as soon as you finish speaking.
+It asks first only before things that can't be undone:
+
+- buying or paying, always
+- sending, posting, deleting, discarding, installing or restarting, unless you said to do it
+- closing a whole window you didn't name, or a tab when you didn't ask to close anything
+- pressing Enter in a terminal or code editor, the Delete key, or Win+R and Win+X
+
+It goes by the names of buttons, so it can miss one, and it doesn't ask when Enter sends or submits something.
+It never types into password boxes, does nothing if another window pops up, stops if the window it was working in
+disappears, and stops at "are you human?" checks. None of this is perfect, so watch it while it works, and
+press F9 to stop it. The rules are in `approvals.py` and `needs_ok()` in `desktop.py`.
 
 Tests: `uv run pytest`

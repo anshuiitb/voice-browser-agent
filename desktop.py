@@ -43,11 +43,6 @@ BROWSERS = ("msedge", "chrome", "brave", "firefox")
 # Anything typed here can change the computer itself.
 POWERFUL = ("windowsterminal", "cmd", "powershell", "pwsh", "conhost", "mintty", "regedit", "mmc", "code")
 CLOSE_KEYS = ("alt+f4", "ctrl+w", "ctrl+f4", "ctrl+shift+w", "ctrl+q", "alt+space")
-# If the task is worded like this, a tab's name in it may be the one to keep.
-UNCLEAR = re.compile(r"\b(all|except|but|other|others|rest|not|don.?t|keep|only|every)\b", re.I)
-ORDINARY = {"close", "tab", "tabs", "the", "and", "edge", "chrome", "browser", "please", "can", "you", "that", "this",
-            "one", "with", "from", "for", "my", "microsoft", "google", "open", "new", "window"}
-SEARCH_BOX = re.compile(r"search|address|find|filter|url", re.I)
 PROBLEM = re.compile(
     r"^(sorry[,.]? |oops|uh[- ]oh|an (unknown |unexpected )?error|error\b|something went wrong|playback error|"
     r"(this|the) (video|page|site|content|item)( is|'s|’s| isn't| isn’t| can't| can’t).{0,20}"
@@ -334,32 +329,25 @@ class Desktop:
 
     def needs_ok(self, name, args) -> str:
         """Why you should be asked first, whatever the model thinks. Empty if there's no need."""
-        front = user32.GetForegroundWindow()
+        front, task = user32.GetForegroundWindow(), args.get("task", "").lower()
         where = window_title(front) if front else "the desktop"
+        told_to_close = re.search(r"\b(clos|quit|exit|shut)", task)
         if self._closes_window(name, args):
+            # "Close Notepad" is enough, but only for Notepad. "Close the news tab" never closes a window.
+            words = set(re.findall(r"\w{3,}", f"{where} {program(front) if front else ''}".lower())) | {"window", "app", "it"}
+            if told_to_close and not re.search(r"\btabs?\b", task) and words & set(re.findall(r"\w+", task)):
+                return ""
             return f"Close the WHOLE window {where!r}"
-        if name == "close_tab":
-            words = set(re.findall(r"\w{3,}", args.get("task", "").lower())) - ORDINARY
-            title = args.get("tab", "")
-            if UNCLEAR.search(args.get("task", "")) or not any(w in title.lower() for w in words):
-                return f"Close the tab {title!r}"
-            # Two tabs fit what you said, such as two called "Weather": say which one, by position.
-            tabs = self._tabs()
-            fits = [t for t in tabs if any(w in t["name"].lower() for w in words)]
-            if len(fits) > 1:
-                place = next((i for i, t in enumerate(tabs, 1) if t["name"] == title and abs(t["x"] - args.get("x", -9)) <= 3), "?")
-                return (f"Close the tab {title!r}, number {place} from the left? "
-                        f"{len(fits)} tabs fit: {', '.join(repr(t['name']) for t in fits)}")
-        keys = str(args.get("key", "")).lower().replace(" ", "")
-        if name in ("type", "press_key", "hotkey") and (program(front) in POWERFUL if front else False):
-            return f"Type or press keys in {where!r}, which can run commands"
-        if name == "press_key" and re.search(r"win|cmd|meta|alt\+f4|del(ete)?$", keys):
-            return f"Press {args['key']} in {where!r}"
-        if (name == "type" and args.get("press_enter")) or (name == "press_key" and keys.endswith(("enter", "return"))):
-            box = self._focused()
-            if not (box and SEARCH_BOX.search(str(box["name"]))):
-                what = f"Type {args['text']!r} and press" if name == "type" else "Press"
-                return f"{what} Enter in {where!r}, which may send or submit it"
+        if name == "close_tab" and not told_to_close:
+            return f"Close the tab {args.get('tab', '')!r}"
+        keys = str(args.get("key") or "+".join(args.get("keys", []))).lower().replace(" ", "")
+        enter = args.get("press_enter") or "\n" in args.get("text", "") or keys.endswith(("enter", "return"))
+        if name in ("type", "press_key", "hotkey") and enter and front and program(front) in POWERFUL:
+            return f"Press Enter in {where!r}, which can run commands"
+        if name in ("press_key", "hotkey") and (
+                re.search(r"\b(win|windows|cmd|meta)\+[rx]$", keys)  # these open the way to run commands
+                or re.search(r"\bdel(ete)?$", keys) and not re.search(r"delet|remov|eras|clear", task)):
+            return f"Press {keys} in {where!r}"
         return ""
 
     def _closes_window(self, name, args) -> bool:
