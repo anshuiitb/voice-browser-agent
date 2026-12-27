@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 
 from agent import build_agent, run_task
 from browser import Browser, open_login_window, profile_folder
+from claude_model import ClaudeModel
 from gemini import MODELS, Gemini, make_client
 from local_model import LocalModel
 from recorder import Recorder
@@ -17,12 +18,19 @@ def confirm(explanation: str) -> bool:
 
 
 def choose_brain(desktop):
-    """BRAIN=local (default) or BRAIN=gemini, set in .env."""
+    """BRAIN=local (default), claude or gemini, set in .env."""
     brain = os.getenv("BRAIN", "local").strip().lower()
     if brain == "local":
         return LocalModel(desktop=desktop)
+    if brain == "claude":
+        print("Claude is on: your tasks and pictures of "
+              f"{'your screen' if desktop else 'the browser window'} are sent to Anthropic.")
+        try:
+            return ClaudeModel(desktop=desktop)
+        except RuntimeError as e:
+            raise SystemExit(str(e)) from None
     if brain != "gemini":
-        raise SystemExit("BRAIN in .env must be local or gemini")
+        raise SystemExit("BRAIN in .env must be local, claude or gemini")
     if desktop:  # it would send pictures of your whole screen to Google
         raise SystemExit("Gemini only works in the separate browser: uv run python main.py --browser")
     if not os.getenv("GEMINI_API_KEY"):
@@ -101,6 +109,8 @@ def main(record=False, timed=False, browser=False):
                     print(f"That failed: {e}")
     finally:
         screen.close()
+        if isinstance(brain, ClaudeModel):
+            brain.close()
         send_remaining()
 
 

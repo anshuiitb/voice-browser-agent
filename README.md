@@ -8,6 +8,7 @@ Speak a task and an AI model carries it out on your computer, using your own app
 - `browser.py`: the separate-browser version, using Playwright
 - `apps.py`: opens apps from the Start menu by name
 - `local_model.py`: the default brain, Qwen3.5 4B running in Ollama on this computer
+- `claude_model.py`: an optional brain, Claude, through your Claude plan
 - `gemini.py`: the backup brain, Gemini
 
 ## Run
@@ -44,6 +45,21 @@ To sign in there, run `uv run python main.py --login` once and sign in by hand. 
 Speech is heard as English, as guessing the language on every short piece of audio sometimes guessed wrong.
 To speak another language, put `SPEECH_LANGUAGE=hi` (or another language code) in `.env`, or `auto` to guess.
 
+## Switch to Claude
+
+Needs [Claude Code](https://claude.com/claude-code), signed in to your Claude plan. Put this in `.env`, and
+remove it to go back to the local model:
+
+```
+BRAIN=claude
+```
+
+**Your task and pictures of your screen are then sent to Anthropic**, including anything private that is showing.
+Your voice still stays on this computer. Each step uses some of your plan's normal limits.
+
+It uses Sonnet. For quicker but slightly less careful answers, add `CLAUDE_MODEL=haiku`.
+Claude can only answer: it gets no tools of its own, and the same safety checks apply.
+
 ## Switch to Gemini
 
 Put these in a `.env` file. Remove the `BRAIN` line to go back to the local model.
@@ -76,6 +92,7 @@ Recordings include whatever was on screen, so don't share them carelessly.
 `uv run python scorecard.py` runs 25 fixed tasks on the small pages in `test_pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 Add `--desktop` to use the real mouse and keyboard, and keep your hands off while it runs.
+Add `--claude` to score Claude instead of the local model.
 
 ## Measure speed (testing only)
 

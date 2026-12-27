@@ -229,6 +229,8 @@ RISKY = re.compile(r"\b(buy|purchase|pay|payment|checkout|place (the |an )?order
 
 
 class LocalModel:
+    where = "on this computer"
+
     def __init__(self, model=MODEL, post=httpx.post, desktop=False):
         self._prompt = DESKTOP_PROMPT if desktop else BROWSER_PROMPT
         self.model, self._post = model, post
@@ -240,7 +242,7 @@ class LocalModel:
         if previous_interaction_id is None:
             self.task, self.history = input[0]["text"], []
             self.problem = self.last_result = ""
-            self._free_memory()
+            self._new_task()
             picture, now = input[1]["data"], json.loads(input[2]["text"])
         else:
             details, image = input[-1]["result"]
@@ -258,7 +260,7 @@ class LocalModel:
             controls = [c for c in controls if not (c["y"] <= 45 and WINDOW_BUTTON.search(c["name"]))]
         if problem and not WANTS_HELP.search(self.task):
             controls = [c for c in controls if not (c["kind"] == "link" and HELP_LINK.search(c["name"]))]
-        print(f"  [thinking with {self.model} on this computer]", flush=True)
+        print(f"  [thinking with {self.model} {self.where}]", flush=True)
         started = time.time()
         ask = lambda: self._chat(  # noqa: E731
             f"Address: {now['url']}\nControls on screen:\n" + ("\n".join(map(describe, controls)) or "none found") +
@@ -312,8 +314,8 @@ class LocalModel:
                      "use done now and tell the user what the error says.")
         return text
 
-    def _free_memory(self):
-        """Between tasks only, as loading the model again takes a few seconds."""
+    def _new_task(self):
+        """Clear its memory between tasks only, as loading the model again takes a few seconds."""
         if self.requests >= RELOAD_AFTER:
             self.requests = 0
             self._post(URL, timeout=30, json={"model": self.model, "messages": [], "keep_alive": 0})

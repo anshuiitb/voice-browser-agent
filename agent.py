@@ -66,7 +66,7 @@ def situation(view: dict, url: str, name: str, args: dict, hit: str) -> tuple:
 
 def build_agent(brain, screen, confirm, recorder=None):
     """confirm(explanation) -> bool is asked before actions flagged as sensitive.
-    brain is Gemini or LocalModel: anything with a matching ask()."""
+    brain is LocalModel, ClaudeModel or Gemini: anything with a matching ask()."""
 
     def note(state, *step):
         if recorder:

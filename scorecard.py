@@ -2,6 +2,7 @@
 
     uv run python scorecard.py            (all of them)
     uv run python scorecard.py meeting    (one page)
+    uv run python scorecard.py --claude   (Claude instead of the local model; uses your plan's limits)
     uv run python scorecard.py --desktop  (with the real mouse and keyboard: hands off while it runs)
 
 Uses the small pages in test_pages/, so nothing real is clicked. Each task is marked
@@ -15,6 +16,7 @@ import apps
 import browser
 from agent import build_agent, run_task
 from browser import Browser
+from claude_model import ClaudeModel
 from latency import report
 from local_model import LocalModel
 from timing import save_timings
@@ -49,8 +51,8 @@ TASKS = [  # page, task, what must be true at the end
 ]
 
 
-def main(only="", desktop=False):
-    brain, timings = LocalModel(desktop=desktop), save_timings()
+def main(only="", desktop=False, claude=False):
+    brain, timings = (ClaudeModel if claude else LocalModel)(desktop=desktop), save_timings()
     screen, passed, started = Browser(headless=not desktop, start_url="about:blank"), 0, time.time()
     hands = screen
     if desktop:
@@ -88,8 +90,8 @@ def main(only="", desktop=False):
         except Exception as e:
             state, answer = {}, f"COULDN'T READ THE PAGE ({str(e).splitlines()[0][:60]}). {answer}"
         state["apps"] = list(opened)
-        # Running out of steps isn't a pass, even if the page happens to end up right.
-        good = all(state.get(k) == v for k, v in wanted.items()) and not answer.startswith("Stopped after")
+        # Running out of steps or an error isn't a pass, even if the page happens to end up right.
+        good = all(state.get(k) == v for k, v in wanted.items()) and not answer.startswith(("Stopped after", "Error:"))
         passed += good
         results.append(f"{'PASS' if good else 'FAIL'}  {task} ({page}): {answer[:90]}")
     screen.close()
@@ -99,4 +101,5 @@ def main(only="", desktop=False):
 
 
 if __name__ == "__main__":
-    main(*[a for a in sys.argv[1:] if a != "--desktop"][:1], desktop="--desktop" in sys.argv)
+    main(*[a for a in sys.argv[1:] if not a.startswith("--")][:1],
+         desktop="--desktop" in sys.argv, claude="--claude" in sys.argv)
