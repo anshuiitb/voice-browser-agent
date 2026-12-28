@@ -1,4 +1,6 @@
-# Voice agent
+# Jadoo
+
+*Jadoo (जादू) is Hindi for "magic".*
 
 Talk to your Windows computer, and an AI does the task with the real mouse and keyboard, in the apps you already use.
 
@@ -51,8 +53,8 @@ I've only tested it on one laptop: Windows 11 with an RTX 4050 graphics card (6 
 speech model, and everything will be slower.
 
 ```powershell
-git clone https://github.com/anshuiitb/voice-browser-agent.git
-cd voice-browser-agent
+git clone https://github.com/anshuiitb/jadoo.git
+cd jadoo
 ollama pull qwen3.5:4b
 uv run python main.py
 ```
