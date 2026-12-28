@@ -140,13 +140,13 @@ def test_reopens_a_crashed_page(screen):
 
 
 def test_reads_names_states_and_movement(screen):
-    screen.page.goto((Path(__file__).parent / "test_pages/settings.html").as_uri())
+    screen.page.goto((Path(__file__).parent / "pages/settings.html").as_uri())
     view = screen.observe()
     states = {c["name"]: c["state"] for c in view["controls"]}
     assert states["Dark mode"] == "ON" and states["Email alerts"] == "OFF"
     assert states["Display name"] == 'contains "Guest"' and states["Show advanced options"] == "closed"
     assert "Offline copy" not in states and not view["moving"]
-    screen.page.goto((Path(__file__).parent / "test_pages/player.html").as_uri())
+    screen.page.goto((Path(__file__).parent / "pages/player.html").as_uri())
     assert screen.observe()["moving"]
 
 
@@ -167,7 +167,7 @@ def test_declined_actions_are_recorded(screen, tmp_path):
 
 
 def open_page(screen, name):
-    screen.page.goto((Path(__file__).parent / "test_pages" / name).as_uri())
+    screen.page.goto((Path(__file__).parent / "pages" / name).as_uri())
 
 
 def test_sees_errors_but_not_pages_about_errors(screen):

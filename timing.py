@@ -1,7 +1,7 @@
 """Measures how long each stage takes. Off unless you turn it on.
 
 - On this computer: main.py --time (or --record) saves numbers to logs/timings/.
-  See them with: uv run python latency.py
+  See them with: uv run python tests/latency.py
 - LangSmith (cloud): put LANGSMITH_TRACING=true and LANGSMITH_API_KEY=... in .env.
   Only names, timings and token counts are sent. What you said, what the model saw
   and what it answered stay here unless you set LANGSMITH_HIDE_INPUTS and

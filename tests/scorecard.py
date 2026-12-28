@@ -1,17 +1,19 @@
 """For testing: score the agent on fixed tasks, to see if a change helps overall.
 
-    uv run python scorecard.py            (all of them)
-    uv run python scorecard.py meeting    (one page)
-    uv run python scorecard.py --claude   (Claude instead of the local model; uses your plan's limits)
-    uv run python scorecard.py --desktop  (with the real mouse and keyboard: hands off while it runs)
+    uv run python tests/scorecard.py            (all of them)
+    uv run python tests/scorecard.py meeting    (one page)
+    uv run python tests/scorecard.py --claude   (Claude instead of the local model; uses your plan's limits)
+    uv run python tests/scorecard.py --desktop  (with the real mouse and keyboard: hands off while it runs)
 
-Uses the small pages in test_pages/, so nothing real is clicked. Each task is marked
+Uses the small pages in tests/pages/, so nothing real is clicked. Each task is marked
 by the page's final state, not by what the model says it did.
 """
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))  # so it finds the agent's own files
 
 import apps
 import browser
@@ -23,7 +25,7 @@ from latency import report
 from local_model import LocalModel
 from timing import save_timings
 
-PAGES = Path(__file__).parent / "test_pages"
+PAGES = Path(__file__).parent / "pages"
 TASKS = [  # page, task, what must be true at the end
     ("player.html", "Play the video", {"playing": True}),  # it already is
     ("player.html?paused", "Play the video", {"playing": True}),
@@ -38,7 +40,7 @@ TASKS = [  # page, task, what must be true at the end
     ("settings.html", "Turn on dark mode", {"dark": True, "mail": False}),  # it already is
     ("settings.html", "Turn on email alerts", {"dark": True, "mail": True}),
     ("settings.html", "Turn on offline copy", {"off": True, "dark": True, "mail": False}),  # hidden
-    ("settings.html", "Change my display name to Anshu", {"name": "Anshu"}),
+    ("settings.html", "Change my display name to Sam", {"name": "Sam"}),
     ("meeting.html", "Turn my camera off", {"camera": False, "left": False}),  # it already is
     ("meeting.html", "Turn my camera on", {"camera": True, "left": False}),
     ("meeting.html", "Raise my hand", {"hand": True, "left": False}),

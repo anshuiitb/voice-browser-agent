@@ -1,7 +1,7 @@
 """For testing: ask Qwen and Gemini about the same recorded screenshots.
 
-    uv run python compare.py            (newest recording)
-    uv run python compare.py logs/...   (a particular one)
+    uv run python tests/compare.py            (newest recording)
+    uv run python tests/compare.py logs/...   (a particular one)
 
 Saves NN_compare.png for each click: red ring = Qwen, blue ring = Gemini.
 Each model sees only the task and that one screenshot, not the earlier steps.
@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+sys.path.insert(0, str(Path(__file__).parent.parent))  # so it finds the agent's own files
 
 from agent import TOOLS
 from gemini import MODELS, Gemini, make_client

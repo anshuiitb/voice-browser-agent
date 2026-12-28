@@ -74,7 +74,7 @@ def test_listen_shows_live_text_then_transcribes_everything(monkeypatch, capsys)
 def test_hears_browser_names_in_english():
     """Made with Windows' own voice. Before the name hint, "Chrome" came out as "Crow"."""
     import wave
-    with wave.open(str(Path(__file__).parent / "test_audio" / "close_weather_tab_in_chrome.wav")) as w:
+    with wave.open(str(Path(__file__).parent / "audio" / "close_weather_tab_in_chrome.wav")) as w:
         speech = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype("float32") / 32768
     assert Transcriber()(np.concatenate([SECOND, speech, SECOND])) == "Close the weather tab in Chrome."
 

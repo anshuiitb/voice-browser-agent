@@ -11,7 +11,7 @@ import ears
 from ears import NAME, STEP, STOP, Ears, Sentences
 from voice import RATE
 
-with wave.open(str(Path(__file__).parent / "test_audio" / "close_weather_tab_in_chrome.wav")) as w:
+with wave.open(str(Path(__file__).parent / "audio" / "close_weather_tab_in_chrome.wav")) as w:
     SPEECH = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype("float32") / 32768
 
 

@@ -135,12 +135,12 @@ uv run python main.py --record
 
 Open `report.html` in the newest `logs/` folder. If the ring is on the wrong thing, the model chose
 badly. If the ring is right but "Landed on" is wrong, it is our code or the page changed.
-`uv run python compare.py` asks Qwen and Gemini about the same screenshots.
+`uv run python tests/compare.py` asks Qwen and Gemini about the same screenshots.
 Recordings include whatever was on screen, so don't share them carelessly.
 
 ## Check a change helped (testing only)
 
-`uv run python scorecard.py` runs 25 fixed tasks (34 with `--claude`) on the small pages in `test_pages/` and marks each one
+`uv run python tests/scorecard.py` runs 25 fixed tasks (34 with `--claude`) on the small pages in `tests/pages/` and marks each one
 by what really happened, not by what the model says. Run it before and after changing the prompt or model.
 Add `--desktop` to use the real mouse and keyboard, and keep your hands off while it runs.
 Add `--claude` to score Claude instead of the local model.
@@ -149,7 +149,7 @@ Add `--claude` to score Claude instead of the local model.
 
 ```powershell
 uv run python main.py --time
-uv run python latency.py
+uv run python tests/latency.py
 ```
 
 This saves how long each stage took, on this computer only. `--record` and the scorecard save it too.
@@ -188,4 +188,4 @@ It never types into password boxes, does nothing if another window pops up, stop
 disappears, and stops at "are you human?" checks. None of this is perfect, so watch it while it works, and
 press F9 to stop it. The rules are in `approvals.py` and `needs_ok()` in `desktop.py`.
 
-Tests: `uv run pytest`
+The tests, and the tools for checking accuracy and speed, are in `tests/`. Run the tests with `uv run pytest`.

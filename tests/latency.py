@@ -1,7 +1,7 @@
 """Shows where the time goes.
 
-    uv run python latency.py                     (newest measurements)
-    uv run python latency.py old.jsonl new.jsonl (two runs, to compare)
+    uv run python tests/latency.py                     (newest measurements)
+    uv run python tests/latency.py old.jsonl new.jsonl (two runs, to compare)
 """
 import json
 import sys
