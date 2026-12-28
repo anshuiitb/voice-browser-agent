@@ -1,30 +1,65 @@
 # Voice agent
 
-Speak a task and an AI model carries it out on your computer, using your own apps and browsers.
+Talk to your Windows computer, and an AI does the task with the real mouse and keyboard, in the apps you already use.
 
-- `overlay.py`: the small window that stays on top
-- `ears.py`: hands-free listening
-- `voice.py`: live speech-to-text on this computer (Whisper)
-- `cloud_voice.py`: optional, more accurate speech-to-text at Google
-- `agent.py`: the LangGraph loop: look at the screen, act, repeat
-- `desktop.py`: sees the screen and uses the real mouse and keyboard, in any app
-- `browser.py`: the separate-browser version, using Playwright
-- `apps.py`: opens apps from the Start menu by name
-- `local_model.py`: the default brain, Qwen3.5 4B running in Ollama on this computer
-- `claude_model.py`: an optional brain, Claude, through your Claude plan
-- `gemini.py`: the backup brain, Gemini
+> "Open Chrome, use my work profile and then open YouTube."
+> "Make a robot in Blender."
+> "Open Notepad, write a short shopping list and save it on the desktop."
 
-## Run
+It looks at the screen, decides what to do, does it, and looks again, until the task is finished.
 
-Needs Windows, [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com) and Microsoft Edge.
-Download the model once, then start:
+- **Hands-free:** press F8 once and keep talking. You can add to a task or correct it while it works.
+- **Any app:** it clicks, drags, types and uses shortcuts like a person, so apps need no special support.
+- **Your choice of AI:** a free model on your own computer (Qwen3.5 4B), or Claude for harder tasks.
+- **Learns from its mistakes:** with Claude, it keeps short notes on how each app works and reads them next time.
+- **Asks first:** always before paying, and before sending, deleting or installing if you didn't tell it to.
+
+> [!WARNING]
+> This controls your real mouse and keyboard, in apps where you're signed in. It can make mistakes, and its safety checks can miss
+> things. Watch it while it works, and **press F9 to stop it**. If you switch on Claude, pictures of your screen are sent to Anthropic.
+> Read [Safety](#safety) first.
+
+## How it works
+
+```mermaid
+flowchart TD
+    A["You speak"] --> B["Speech to text<br/>Whisper, on your computer"]
+    B --> C{"Simple command?"}
+    C -->|"Yes, such as scroll down"| D["Do it at once"]
+    C -->|No| E["Look<br/>screenshot and names of the controls"]
+    E --> F["Think<br/>local model or Claude picks the next action"]
+    F -->|Finished| G["Tell you the result"]
+    F -->|Next action| H{"Risky?"}
+    H -->|No| J["Act<br/>real mouse and keyboard"]
+    H -->|"Yes, such as paying"| I["Ask you first"]
+    I -->|You allow it| J
+    J --> E
+```
+
+The loop is built with [LangGraph](https://github.com/langchain-ai/langgraph). Each time round:
+
+1. **Look:** a screenshot, the real names and states of the controls, and whether anything is moving.
+2. **Think:** the model says what is true now and whether the task is finished, then picks what to do next.
+3. **Check:** what the action hit, what that control says afterwards, and whether the screen changed.
+
+If it does the same thing again and nothing changes, it stops instead of going round in circles. With Claude, it tries another way first.
+
+## Get started
+
+You need Windows, [uv](https://docs.astral.sh/uv/), [Git](https://git-scm.com), [Ollama](https://ollama.com) and Microsoft Edge.
+I've only tested it on one laptop: Windows 11 with an RTX 4050 graphics card (6 GB). Without an NVIDIA card, it uses a smaller
+speech model, and everything will be slower.
 
 ```powershell
+git clone https://github.com/anshuiitb/voice-browser-agent.git
+cd voice-browser-agent
 ollama pull qwen3.5:4b
 uv run python main.py
 ```
 
-After the first time, you can double-click `Start voice agent.cmd` instead, which needs no terminal.
+The first start downloads the speech model. After that, you can double-click `Start voice agent.cmd` instead, which needs no terminal.
+
+The local model is fine for simple tasks. For long ones, such as building something in Blender, [switch to Claude](#switch-to-claude).
 
 ## Using it
 
@@ -165,12 +200,6 @@ Only stage names, timings, token counts, action types and basic software details
 What you said, screenshots, page text, answers and error details are not, unless you also set
 `LANGSMITH_HIDE_INPUTS=false` and `LANGSMITH_HIDE_OUTPUTS=false`.
 
-## How it decides
-
-1. **Look:** a screenshot, the real names and states of the controls, and whether anything is moving.
-2. **Think:** the model says what is true now and whether the task is finished, then picks one action.
-3. **Check:** what the action hit, what that control says afterwards, and whether the screen changed.
-
 ## Safety
 
 The agent can act as you in any app you're signed in to, and it starts as soon as you finish speaking.
@@ -188,4 +217,25 @@ It never types into password boxes, does nothing if another window pops up, stop
 disappears, and stops at "are you human?" checks. None of this is perfect, so watch it while it works, and
 press F9 to stop it. The rules are in `approvals.py` and `needs_ok()` in `desktop.py`.
 
-The tests, and the tools for checking accuracy and speed, are in `tests/`. Run the tests with `uv run pytest`.
+## The code
+
+| File | What it does |
+|---|---|
+| `main.py` | starts everything |
+| `overlay.py` | the small window that stays on top |
+| `ears.py`, `voice.py` | hands-free listening, and live speech-to-text on this computer |
+| `cloud_voice.py` | optional speech-to-text at Google |
+| `quick.py` | simple commands that need no model |
+| `agent.py` | the LangGraph loop |
+| `local_model.py`, `claude_model.py`, `gemini.py` | the three brains |
+| `desktop.py`, `apps.py` | see the screen, use the mouse and keyboard, and open apps |
+| `browser.py` | the separate-browser version, using Playwright |
+| `approvals.py` | what it asks about first |
+| `lessons.py` | its notes about each app |
+| `tests/` | the tests, and tools for checking accuracy and speed |
+
+Run the tests with `uv run pytest`.
+
+## Licence
+
+[MIT](LICENSE)
